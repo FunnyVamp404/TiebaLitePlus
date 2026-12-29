@@ -98,7 +98,6 @@ class SingleAccountSigner(
     private var position = 0
     private var successCount = 0
     private var totalCount = 0
-    private var mSignCount = 0
 
     var lastFailure: Throwable? = null
 
@@ -111,8 +110,12 @@ class SingleAccountSigner(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun start(): Boolean {
-        var result = false
+        var forumsLoaded = false
         signData.clear()
+        position = 0
+        successCount = 0
+        totalCount = 0
+        lastFailure = null
         var userName: String by Delegates.notNull()
         var tbs: String by Delegates.notNull()
         Log.i(TAG, "start")
@@ -142,9 +145,8 @@ class SingleAccountSigner(
                         }
                 )
                 totalCount = signData.size
-                mSignCount = 0
-                (if (useMSign) {
-                    val mSignData = signData.filter { it.canUseMSign }
+                val mSignData = signData.filter { it.canUseMSign }
+                (if (useMSign && mSignData.isNotEmpty()) {
                     TiebaApi.getInstance().mSign(mSignData.joinToString(",") { it.forumId }, tbs)
                         .map { it.info }
                 } else {
@@ -159,19 +161,18 @@ class SingleAccountSigner(
             }
             .flattenConcat()
             .flatMapConcat { mSignInfo ->
+                forumsLoaded = true
                 val newSignData = if (mSignInfo.isNotEmpty()) {
                     val mSignInfoMap = mutableMapOf<String, MSignBean.Info>()
                     mSignInfo.forEach {
                         mSignInfoMap[it.forumId] = it
                     }
-                    val signedCount = mSignInfo.filter { it.signed == "1" }.size
-                    successCount += signedCount
                     signData
                         .filter { !it.canUseMSign || mSignInfoMap[it.forumId]?.signed != "1" }
                 } else {
                     signData.toList()
                 }
-                mSignCount = totalCount - newSignData.size
+                successCount = totalCount - newSignData.size
                 newSignData
                     .asFlow()
                     .onEach {
@@ -183,16 +184,6 @@ class SingleAccountSigner(
                                 signData.size
                             )
                         }
-                    }
-                    .onEmpty {
-                        withContext(Dispatchers.Main) {
-                            mProgressListener?.onFinish(
-                                successCount == totalCount,
-                                successCount,
-                                totalCount
-                            )
-                        }
-                        result = true
                     }
                     .flatMapConcat { signData ->
                         // A banned or closed forum must not stop signing the remaining forums
@@ -209,7 +200,6 @@ class SingleAccountSigner(
                     }
             }
             .catch { e ->
-                result = false
                 lastFailure = e
                 mProgressListener?.onFailure(
                     position,
@@ -219,17 +209,7 @@ class SingleAccountSigner(
                 )
                 delay(getSignDelay())
             }
-            .onCompletion {
-                withContext(Dispatchers.Main) {
-                    mProgressListener?.onFinish(
-                        successCount == totalCount,
-                        successCount,
-                        totalCount
-                    )
-                }
-            }
             .collect {
-                result = true
                 successCount += 1
                 mProgressListener?.onProgressFinish(
                     signData[position],
@@ -239,7 +219,11 @@ class SingleAccountSigner(
                 )
                 delay(getSignDelay())
             }
-        return result
+        val success = forumsLoaded && lastFailure == null && successCount == totalCount
+        withContext(Dispatchers.Main) {
+            mProgressListener?.onFinish(success, successCount, totalCount)
+        }
+        return success
     }
 }
 

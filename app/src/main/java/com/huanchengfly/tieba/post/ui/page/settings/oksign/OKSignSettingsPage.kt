@@ -13,7 +13,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -37,6 +36,7 @@ import com.huanchengfly.tieba.post.ui.widgets.compose.LocalSnackbarHostState
 import com.huanchengfly.tieba.post.ui.widgets.compose.MyScaffold
 import com.huanchengfly.tieba.post.ui.widgets.compose.TitleCentredToolbar
 import com.huanchengfly.tieba.post.ui.widgets.compose.feedBackdropColor
+import com.huanchengfly.tieba.post.utils.TiebaUtil
 import com.huanchengfly.tieba.post.utils.isIgnoringBatteryOptimizations
 import com.huanchengfly.tieba.post.utils.powerManager
 import com.huanchengfly.tieba.post.utils.requestIgnoreBatteryOptimizations
@@ -133,6 +133,9 @@ fun OKSignSettingsPage(
                     defaultChecked = false,
                     summaryOn = stringResource(id = R.string.summary_auto_sign_on),
                     summaryOff = stringResource(id = R.string.summary_auto_sign),
+                    onCheckedChange = { enabled ->
+                        runCatching { TiebaUtil.initAutoSign(context, autoSignOverride = enabled) }
+                    },
                 )
             }
             prefsItem {
@@ -152,7 +155,10 @@ fun OKSignSettingsPage(
                     defaultValue = "09:00",
                     summary = { stringResource(id = R.string.summary_auto_sign_time, it) },
                     dialogTitle = stringResource(id = R.string.title_auto_sign_time),
-                    enabled = depend(key = "auto_sign")
+                    enabled = depend(key = "auto_sign"),
+                    onValueSaved = { time ->
+                        TiebaUtil.initAutoSign(context, autoSignTimeOverride = time)
+                    }
                 )
             }
             prefsItem {

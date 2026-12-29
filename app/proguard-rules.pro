@@ -121,8 +121,6 @@
 # OkHttp platform used only on JVM and when Conscrypt dependency is available.
 -dontwarn okhttp3.internal.platform.ConscryptPlatform
 
--keep class cn.jzvd.*{*;}
-
 -keep class com.gyf.immersionbar.* {*;}
 -dontwarn com.gyf.immersionbar.**
 
@@ -130,8 +128,6 @@
 -keep class com.huanchengfly.tieba.post.api.models.** { *; }
 
 -keep public class com.huanchengfly.tieba.post.utils.TiebaLiteJavaScript { *; }
-
--dontwarn com.yanzhenjie.permission.**
 
 -keep public class * implements com.bumptech.glide.module.GlideModule
 -keep public class * extends com.bumptech.glide.module.AppGlideModule
@@ -157,8 +153,6 @@
 -dontwarn com.squareup.picasso.**
 -dontwarn com.zhihu.matisse.**
 -keep class com.zhihu.matisse.**{*;}
-
--keep class com.lijiankun24.** { *; }
 
 # uCrop
 -dontwarn com.yalantis.ucrop**
@@ -188,7 +182,6 @@
 # Retrofit
 -dontwarn retrofit2.**
 -keep class retrofit2.** { *; }
--keep class com.alibaba.android.vlayout.ExposeLinearLayoutManagerEx { *; }
 -keep class androidx.recyclerview.widget.RecyclerView$LayoutManager { *; }
 -keep class androidx.recyclerview.widget.RecyclerView$LayoutParams { *; }
 -keep class androidx.recyclerview.widget.RecyclerView$ViewHolder { *; }
@@ -274,9 +267,6 @@
 # Retain generic signatures of TypeToken and its subclasses with R8 version 3.0 and higher.
 -keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
 -keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
-
--keep,allowobfuscation,allowshrinking class com.billy.android.preloader.** { *; }
--keep,allowobfuscation,allowshrinking class com.huanchengfly.tieba.post.utils.preload.** { *; }
 
 -if interface * { @retrofit2.http.* <methods>; }
 -keep,allowobfuscation interface <1>

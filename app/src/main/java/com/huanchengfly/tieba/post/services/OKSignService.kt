@@ -21,12 +21,14 @@ import com.huanchengfly.tieba.post.ui.common.theme.utils.ThemeUtils
 import com.huanchengfly.tieba.post.utils.AccountUtil
 import com.huanchengfly.tieba.post.utils.ProgressListener
 import com.huanchengfly.tieba.post.utils.SingleAccountSigner
+import com.huanchengfly.tieba.post.utils.appPreferences
 import com.huanchengfly.tieba.post.utils.extension.addFlag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import java.util.Calendar
 import kotlin.coroutines.CoroutineContext
 
 class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
@@ -35,6 +37,7 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
         get() = Dispatchers.Main + job
 
     private var lastSignData: SignDataBean? = null
+    private var lastErrorMessage: String? = null
 
     private val notificationManager: NotificationManagerCompat by lazy {
         NotificationManagerCompat.from(this)
@@ -59,10 +62,12 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
         if (intent?.action == ACTION_START_SIGN) {
             val loginInfo = AccountUtil.getLoginInfo()
             if (loginInfo != null) {
+                lastSignData = null
+                lastErrorMessage = null
                 runBlocking {
                     SingleAccountSigner(
                         this@OKSignService,
-                        AccountUtil.getLoginInfo()!!
+                        loginInfo
                     )
                         .apply {
                             setProgressListener(this@OKSignService)
@@ -209,24 +214,28 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
     }
 
     override fun onFinish(success: Boolean, signedCount: Int, total: Int) {
+        if (success) {
+            appPreferences.signDay = Calendar.getInstance()[Calendar.DAY_OF_MONTH]
+            sendBroadcast(Intent(ACTION_SIGN_SUCCESS_ALL))
+        }
         updateNotification(
-            getString(R.string.title_oksign_finish),
-            if (total > 0) getString(
-                R.string.text_oksign_done,
-                signedCount
-            ) else getString(R.string.text_oksign_no_signable),
+            getString(if (success) R.string.title_oksign_finish else R.string.title_oksign_fail),
+            when {
+                total > 0 -> getString(R.string.text_oksign_done, signedCount)
+                success -> getString(R.string.text_oksign_no_signable)
+                else -> lastErrorMessage ?: getString(R.string.error_unknown)
+            },
             packageManager.getLaunchIntentForPackage(packageName)?.apply {
                 addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
         )
-        sendBroadcast(Intent(ACTION_SIGN_SUCCESS_ALL))
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
     }
 
     override fun onFailure(current: Int, total: Int, errorCode: Int, errorMsg: String) {
+        lastErrorMessage = errorMsg
         lastSignData.let {
             if (it == null) {
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
                 updateNotification(getString(R.string.title_oksign_fail), errorMsg)
             } else {
                 updateNotification(

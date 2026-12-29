@@ -9,6 +9,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
@@ -60,18 +61,27 @@ fun <T> rememberPreferenceAsMutableState(
     defaultValue: T
 ): MutableState<T> {
     val dataStore = LocalContext.current.dataStore
-    val state = remember { mutableStateOf(defaultValue) }
+    val state = rememberPreferenceAsState(key, defaultValue)
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        dataStore.data.map { it[key] ?: defaultValue }.distinctUntilChanged()
-            .collect { state.value = it }
+    return remember(dataStore, key, state, scope) {
+        object : MutableState<T> {
+            override var value: T
+                get() = state.value
+                set(newValue) {
+                    scope.launch {
+                        dataStore.edit { preferences ->
+                            if ((preferences[key] ?: defaultValue) != newValue) {
+                                preferences[key] = newValue
+                            }
+                        }
+                    }
+                }
+
+            override fun component1(): T = value
+            override fun component2(): (T) -> Unit = { value = it }
+        }
     }
-
-    LaunchedEffect(state.value) {
-        dataStore.edit { it[key] = state.value }
-    }
-
-    return state
 }
 
 @Composable
@@ -80,15 +90,11 @@ fun <T> rememberPreferenceAsState(
     defaultValue: T
 ): State<T> {
     val dataStore = LocalContext.current.dataStore
-    val state = remember { mutableStateOf(defaultValue) }
+    val state = remember(dataStore, key, defaultValue) { mutableStateOf(defaultValue) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(dataStore, key, defaultValue) {
         dataStore.data.map { it[key] ?: defaultValue }.distinctUntilChanged()
             .collect { state.value = it }
-    }
-
-    LaunchedEffect(state.value) {
-        dataStore.edit { it[key] = state.value }
     }
 
     return state

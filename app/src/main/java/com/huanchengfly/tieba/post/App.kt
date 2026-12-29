@@ -88,6 +88,11 @@ class App : Application(), SketchFactory {
         thread {
             BlockManager.init()
             EmoticonManager.init(this@App)
+            if (Config.userAgent == null) {
+                runCatching {
+                    Config.userAgent = WebSettings.getDefaultUserAgent(this@App)
+                }
+            }
         }
     }
 
@@ -148,6 +153,7 @@ class App : Application(), SketchFactory {
         var oaid: String = ""
         var encodedOAID: String = ""
         var isTrackLimited: Boolean = false
+        @Volatile
         var userAgent: String? = null
         var appFirstInstallTime: Long = 0L
         var appLastUpdateTime: Long = 0L
@@ -161,7 +167,6 @@ class App : Application(), SketchFactory {
                     statusCode = -200
                     isTrackLimited = false
                 }
-                userAgent = WebSettings.getDefaultUserAgent(context)
                 appFirstInstallTime = context.packageInfo.firstInstallTime
                 appLastUpdateTime = context.packageInfo.lastUpdateTime
                 inited = true

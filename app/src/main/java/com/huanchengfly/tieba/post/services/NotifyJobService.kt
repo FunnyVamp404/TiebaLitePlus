@@ -24,6 +24,7 @@ import retrofit2.Callback
 import retrofit2.Response
 
 class NotifyJobService : JobService() {
+    private var activeCall: Call<MsgBean>? = null
     var notificationManager: NotificationManager? = null
     private fun createChannel(id: String, name: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -51,20 +52,24 @@ class NotifyJobService : JobService() {
                 createChannel(CHANNEL_AT, CHANNEL_AT_NAME)
             }
         }
-        TiebaApi.getInstance().msg().enqueue(object : Callback<MsgBean> {
+        val request = TiebaApi.getInstance().msg()
+        activeCall = request
+        request.enqueue(object : Callback<MsgBean> {
             override fun onFailure(call: Call<MsgBean>, t: Throwable) {
+                if (activeCall !== request) return
+                activeCall = null
                 jobFinished(params, true)
             }
 
             override fun onResponse(call: Call<MsgBean>, response: Response<MsgBean>) {
-                val msgBean = response.body() ?: return
-                if (notificationManager != null) {
-                    var total = 0
-                    if ("0" != msgBean.message?.replyMe) {
-                        val replyCount = msgBean.message?.replyMe?.let { Integer.valueOf(it) }
-                        if (replyCount != null) {
-                            total += replyCount
-                        }
+                if (activeCall !== request) return
+                try {
+                    val msgBean = response.body() ?: return
+                    val replyCount = msgBean.message?.replyMe?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    val atCount = msgBean.message?.atMe?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    val total = (replyCount.toLong() + atCount)
+                        .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    if (replyCount > 0) {
                         sendBroadcast(
                             Intent()
                                 .setAction(ACTION_NEW_MESSAGE)
@@ -72,32 +77,22 @@ class NotifyJobService : JobService() {
                                 .putExtra("count", replyCount)
                         )
                         updateNotification(
-                            getString(
-                                R.string.tips_message_reply,
-                                msgBean.message?.replyMe
-                            ),
+                            getString(R.string.tips_message_reply, replyCount),
                             ID_REPLY,
                             CHANNEL_REPLY,
                             CHANNEL_REPLY_NAME,
                             Intent(ACTION_VIEW, Uri.parse("tblite://notifications/0")).setPackage(packageName)
                         )
                     }
-                    if ("0" != msgBean.message?.atMe) {
-                        val atCount = msgBean.message?.atMe?.let { Integer.valueOf(it) }
-                        if (atCount != null) {
-                            total += atCount
-                        }
+                    if (atCount > 0) {
                         sendBroadcast(
                             Intent()
                                 .setAction(ACTION_NEW_MESSAGE)
                                 .putExtra("channel", CHANNEL_AT)
-                                .putExtra("count", msgBean.message?.atMe)
+                                .putExtra("count", atCount)
                         )
                         updateNotification(
-                            getString(
-                                R.string.tips_message_at,
-                                msgBean.message?.atMe
-                            ),
+                            getString(R.string.tips_message_at, atCount),
                             ID_AT,
                             CHANNEL_AT,
                             CHANNEL_AT_NAME,
@@ -110,14 +105,21 @@ class NotifyJobService : JobService() {
                             .putExtra("channel", CHANNEL_TOTAL)
                             .putExtra("count", total)
                     )
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to handle new messages", e)
+                } finally {
+                    activeCall = null
+                    jobFinished(params, false)
                 }
-                jobFinished(params, false)
             }
         })
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        val request = activeCall
+        activeCall = null
+        request?.cancel()
         return true
     }
 

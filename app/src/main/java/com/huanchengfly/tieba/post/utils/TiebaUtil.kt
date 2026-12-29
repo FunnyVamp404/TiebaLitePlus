@@ -48,9 +48,13 @@ object TiebaUtil {
         }
     }
 
-    fun initAutoSign(context: Context) {
+    fun initAutoSign(
+        context: Context,
+        autoSignOverride: Boolean? = null,
+        autoSignTimeOverride: String? = null
+    ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val autoSign = context.appPreferences.autoSign
+        val autoSign = autoSignOverride ?: context.appPreferences.autoSign
         val pendingIntent = PendingIntent.getBroadcast(
             context,
             0,
@@ -58,21 +62,30 @@ object TiebaUtil {
             pendingIntentFlagMutable()
         )
         if (autoSign) {
-            val autoSignTimeStr = context.appPreferences.autoSignTime!!
-            val time = autoSignTimeStr.split(":").toTypedArray()
-            val hour = time[0].toInt()
-            val minute = time[1].toInt()
-            val calendar = Calendar.getInstance()
-            calendar[Calendar.HOUR_OF_DAY] = hour
-            calendar[Calendar.MINUTE] = minute
-            if (calendar.timeInMillis >= System.currentTimeMillis()) {
-                alarmManager.setRepeating(
-                    AlarmManager.RTC_WAKEUP,
-                    calendar.timeInMillis,
-                    AlarmManager.INTERVAL_DAY,
-                    pendingIntent
-                )
+            val parts = (autoSignTimeOverride ?: context.appPreferences.autoSignTime)
+                .orEmpty().trim().split(":")
+            val hour = parts.getOrNull(0)?.toIntOrNull()?.takeIf { it in 0..23 }
+            val minute = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..59 }
+            val calendar = Calendar.getInstance().apply {
+                if (parts.size == 2 && hour != null && minute != null) {
+                    set(Calendar.HOUR_OF_DAY, hour)
+                    set(Calendar.MINUTE, minute)
+                } else {
+                    set(Calendar.HOUR_OF_DAY, 9)
+                    set(Calendar.MINUTE, 0)
+                }
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
             }
+            if (calendar.timeInMillis <= System.currentTimeMillis()) {
+                calendar.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            alarmManager.setRepeating(
+                AlarmManager.RTC_WAKEUP,
+                calendar.timeInMillis,
+                AlarmManager.INTERVAL_DAY,
+                pendingIntent
+            )
         } else {
             alarmManager.cancel(pendingIntent)
         }
@@ -80,7 +93,6 @@ object TiebaUtil {
 
     @JvmStatic
     fun startSign(context: Context) {
-        context.appPreferences.signDay = Calendar.getInstance()[Calendar.DAY_OF_MONTH]
 //        OKSignService.enqueueWork(
 //            context,
 //            Intent()
