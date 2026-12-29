@@ -215,6 +215,7 @@
     <string name="button_update_ignore">忽略此版本</string>
     <string name="toast_already_latest_version">当前已是最新版本</string>
     <string name="toast_check_update_failed">检查更新失败，请稍后重试</string>
+    <string name="toast_update_browser_unavailable">无法打开浏览器，请检查是否已安装浏览器</string>
     <string name="text_load_failed">加载失败</string>
     <string name="title_search_forum">搜吧</string>
     <string name="title_search_thread">搜贴</string>

@@ -20,6 +20,7 @@ fun loadProperties(name: String): Properties = Properties().apply {
 val applicationProperties = loadProperties("application.properties")
 val keystoreProperties = loadProperties("keystore.properties")
 val keystoreFile = keystoreProperties.getProperty("keystore.file", "")
+val requireReleaseSigning = providers.gradleProperty("requireReleaseSigning").orNull.toBoolean()
 
 val sha: String? = System.getenv("GITHUB_SHA")
 val isCI: String? = System.getenv("CI")
@@ -75,6 +76,9 @@ android {
                 enableV4Signing = true
             }
         }
+    }
+    if (requireReleaseSigning && signingConfigs.findByName("config") == null) {
+        throw GradleException("Release signing is required but keystore.properties has no signing config.")
     }
     buildTypes {
         all {

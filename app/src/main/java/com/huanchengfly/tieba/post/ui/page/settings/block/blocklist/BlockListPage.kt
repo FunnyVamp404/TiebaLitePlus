@@ -78,11 +78,14 @@ fun BlockListPage(
     var addBlockCategory by remember { mutableStateOf(Block.CATEGORY_BLACK_LIST) }
     val dialogState = rememberDialogState()
     PromptDialog(
+        confirmEnabled = { it.isNotBlank() },
         onConfirm = {
+            val keywords = it.trim().split(Regex("\\s+")).filter { k -> k.isNotBlank() }.distinct()
+            if (keywords.isEmpty()) return@PromptDialog
             viewModel.send(
                 BlockListUiIntent.Add(
                     category = addBlockCategory,
-                    keywords = it.split(" ")
+                    keywords = keywords
                 )
             )
         },

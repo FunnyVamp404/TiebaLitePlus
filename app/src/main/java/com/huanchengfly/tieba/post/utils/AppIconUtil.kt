@@ -68,6 +68,7 @@ object AppIconUtil {
      * @param componentName 组件名
      */
     fun PackageManager.enableComponent(componentName: ComponentName) {
+        if (getComponentEnabledSetting(componentName) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return
         setComponentEnabledSetting(
             componentName,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
@@ -81,6 +82,7 @@ object AppIconUtil {
      * @param componentName 组件名
      */
     fun PackageManager.disableComponent(componentName: ComponentName) {
+        if (getComponentEnabledSetting(componentName) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) return
         setComponentEnabledSetting(
             componentName,
             PackageManager.COMPONENT_ENABLED_STATE_DISABLED,

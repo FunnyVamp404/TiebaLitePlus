@@ -17,12 +17,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huanchengfly.tieba.post.BuildConfig
 import com.huanchengfly.tieba.post.R
+import com.huanchengfly.tieba.post.toastShort
 import com.huanchengfly.tieba.post.ui.common.theme.compose.ExtendedTheme
 import com.huanchengfly.tieba.post.ui.widgets.compose.AlertDialog
 import com.huanchengfly.tieba.post.ui.widgets.compose.DialogNegativeButton
 import com.huanchengfly.tieba.post.ui.widgets.compose.DialogPositiveButton
 import com.huanchengfly.tieba.post.ui.widgets.compose.DialogState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -48,6 +55,11 @@ object AppUpdateChecker {
     private const val RELEASES_API_URL =
         "https://api.github.com/repos/FunnyVamp404/TiebaLitePlus/releases?per_page=5"
     private const val AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val RETRY_INTERVAL_MS = 6L * 60L * 60L * 1000L
+
+    private val checkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val checkMutex = Mutex()
+    private var inFlight: Deferred<UpdateCheckResult>? = null
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -59,53 +71,67 @@ object AppUpdateChecker {
     suspend fun checkForUpdate(
         context: Context,
         isManual: Boolean,
-    ): UpdateCheckResult {
-        val prefs = context.appPreferences
-        val now = System.currentTimeMillis()
-        if (!isManual && now - prefs.lastUpdateCheckTime < AUTO_CHECK_INTERVAL_MS) {
-            return UpdateCheckResult.UpToDate
-        }
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val request = Request.Builder()
-                    .url(RELEASES_API_URL)
-                    .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "TiebaLitePlus/${BuildConfig.VERSION_NAME}")
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        error("HTTP ${response.code}")
-                    }
-                    val body = response.body?.string().orEmpty()
-                    val latest = parseLatestRelease(body)
-                    prefs.lastUpdateCheckTime = now
-                    if (latest != null && isNewerVersion(latest.versionName, BuildConfig.VERSION_NAME)) {
-                        if (!isManual && latest.tagName == prefs.ignoredUpdateTag) {
-                            UpdateCheckResult.UpToDate
-                        } else {
-                            UpdateCheckResult.Available(latest)
-                        }
-                    } else {
-                        UpdateCheckResult.UpToDate
-                    }
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val prefs = context.applicationContext.appPreferences
+        val check = checkMutex.withLock {
+            inFlight?.takeIf { it.isActive }?.let { return@withLock it }
+            if (!isManual) {
+                val now = System.currentTimeMillis()
+                if (now - prefs.lastUpdateCheckTime in 0L until AUTO_CHECK_INTERVAL_MS ||
+                    now - prefs.lastUpdateAttemptTime in 0L until RETRY_INTERVAL_MS
+                ) {
+                    return@withContext UpdateCheckResult.UpToDate
                 }
-            }.getOrElse { UpdateCheckResult.Error(it) }
+            }
+            checkScope.async { fetchUpdate(prefs) }.also { inFlight = it }
+        }
+        // Only automatic checks honor ignored tags, even when the request is shared.
+        val result = check.await()
+        if (!isManual && result is UpdateCheckResult.Available &&
+            result.release.tagName == prefs.ignoredUpdateTag
+        ) {
+            UpdateCheckResult.UpToDate
+        } else {
+            result
         }
     }
 
-    fun openDownload(context: Context, release: AppReleaseInfo) {
-        val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun fetchUpdate(prefs: AppPreferencesUtils): UpdateCheckResult = runCatching {
+        prefs.lastUpdateAttemptTime = System.currentTimeMillis()
+        val request = Request.Builder()
+            .url(RELEASES_API_URL)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "TiebaLitePlus/${BuildConfig.VERSION_NAME}")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("HTTP ${response.code}")
+            val latest = parseLatestRelease(response.body?.string().orEmpty())
+            prefs.lastUpdateCheckTime = System.currentTimeMillis()
+            if (latest != null && isNewerVersion(latest.versionName, BuildConfig.VERSION_NAME)) {
+                UpdateCheckResult.Available(latest)
+            } else {
+                UpdateCheckResult.UpToDate
+            }
         }
-        runCatching { context.startActivity(intent) }
+    }.getOrElse { UpdateCheckResult.Error(it) }
+
+    fun openDownload(context: Context, release: AppReleaseInfo) {
+        fun open(url: String): Boolean = runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }.isSuccess
+
+        if (release.apkDownloadUrl?.let { open(it) } != true && !open(release.htmlUrl)) {
+            context.toastShort(R.string.toast_update_browser_unavailable)
+        }
     }
 
     private fun parseLatestRelease(json: String): AppReleaseInfo? {
         val array = JSONArray(json)
-        for (i in 0 until array.length()) {
+        for (i in 0 until minOf(array.length(), 5)) {
             val obj = array.optJSONObject(i) ?: continue
-            if (obj.optBoolean("draft", false)) continue
+            if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) continue
             val tagName = obj.optString("tag_name").trim()
             val htmlUrl = obj.optString("html_url").trim()
             if (tagName.isEmpty() || htmlUrl.isEmpty()) continue
@@ -152,7 +178,6 @@ object AppUpdateChecker {
 
     private data class ParsedVersion(
         val main: List<Int>,
-        // -1: alpha/beta/rc prerelease, 0: plain release, 1: plus release
         val tier: Int,
         val sub: Int,
     )
@@ -166,17 +191,15 @@ object AppUpdateChecker {
         val suffixPart = cleaned.substringAfter("-", "")
         val mainNums = mainPart.split(".").map { it.toIntOrNull() ?: 0 }
         val lower = suffixPart.lowercase()
-        val (tier, sub) = when {
-            lower.isEmpty() -> 0 to 0
-            lower.startsWith("plus") -> {
-                val n = Regex("\\d+").find(lower)?.value?.toIntOrNull() ?: 0
-                1 to n
-            }
-            else -> {
-                val n = Regex("\\d+").find(lower)?.value?.toIntOrNull() ?: 0
-                -1 to n
-            }
+        val tier = when {
+            lower.startsWith("alpha") -> -3
+            lower.startsWith("beta") -> -2
+            lower.startsWith("rc") -> -1
+            lower.isEmpty() -> 0
+            lower.startsWith("plus") -> 1
+            else -> -4
         }
+        val sub = Regex("\\d+").find(lower)?.value?.toIntOrNull() ?: 0
         return ParsedVersion(main = mainNums, tier = tier, sub = sub)
     }
 }

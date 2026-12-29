@@ -9,22 +9,52 @@ import com.huanchengfly.tieba.post.api.models.protos.plainText
 import com.huanchengfly.tieba.post.api.models.protos.resolvedAuthorId
 import com.huanchengfly.tieba.post.models.database.Block
 import com.huanchengfly.tieba.post.models.database.Block.Companion.getKeywords
+import kotlinx.collections.immutable.toImmutableList
 import org.litepal.LitePal
 import org.litepal.extension.delete
-import org.litepal.extension.findAllAsync
 
 object BlockManager {
-    private val blockList: MutableList<Block> = mutableListOf()
+    private class Rules(val blocks: List<Block>) {
+        private val keywordGroups = blocks.filter { it.type == Block.TYPE_KEYWORD }.mapNotNull { block ->
+            runCatching {
+                block.getKeywords().filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        }
+        private val users = blocks.filter { it.type == Block.TYPE_USER }
+        private val uids = users.mapNotNull { it.uid }.toSet()
+        private val names = users.mapNotNull { it.username }.toSet()
+
+        fun matchesContent(content: String): Boolean =
+            keywordGroups.any { keywords -> keywords.all { content.contains(it) } }
+
+        fun matchesUser(uid: String?, name: String?): Boolean =
+            (uid != null && uid in uids) || (!name.isNullOrBlank() && name in names)
+    }
+
+    private class Snapshot(val blocks: List<Block>) {
+        val black = Rules(blocks.filter { it.category == Block.CATEGORY_BLACK_LIST }.toImmutableList())
+        val white = Rules(blocks.filter { it.category == Block.CATEGORY_WHITE_LIST }.toImmutableList())
+    }
+
+    @Volatile
+    private var snapshot = Snapshot(emptyList())
 
     val blackList: List<Block>
-        get() = blockList.filter { it.category == Block.CATEGORY_BLACK_LIST }
+        get() = snapshot.black.blocks
 
     val whiteList: List<Block>
-        get() = blockList.filter { it.category == Block.CATEGORY_WHITE_LIST }
+        get() = snapshot.white.blocks
 
+    @Synchronized
+    private fun cacheSavedBlock(block: Block) {
+        // An initialization query may already have seen an asynchronous save.
+        snapshot = Snapshot(snapshot.blocks.filterNot { it.id == block.id } + block)
+    }
+
+    @Synchronized
     fun addBlock(block: Block) {
-        block.save()
-        blockList.add(block)
+        check(block.save()) { "Failed to save block" }
+        cacheSavedBlock(block)
     }
 
     fun addBlockAsync(
@@ -33,44 +63,32 @@ object BlockManager {
     ) {
         block.saveAsync()
             .listen {
-                callback?.invoke(it)
-                blockList.add(block)
+                if (it == true) cacheSavedBlock(block)
+                callback?.invoke(it == true)
             }
     }
 
+    @Synchronized
     fun removeBlock(id: Long) {
         LitePal.delete<Block>(id)
-        blockList.removeAll { it.id == id }
+        snapshot = Snapshot(snapshot.blocks.filterNot { it.id == id })
     }
 
+    @Synchronized
     fun init() {
-        LitePal.findAllAsync<Block>().listen { blocks ->
-            blockList.addAll(blocks)
-        }
+        snapshot = Snapshot(LitePal.findAll(Block::class.java))
     }
 
     fun shouldBlock(content: String): Boolean {
-        return blackList.any { block ->
-            block.type == Block.TYPE_KEYWORD
-                    && block.getKeywords().all { content.contains(it) }
-        } && whiteList.none { block ->
-            block.type == Block.TYPE_KEYWORD
-                    && block.getKeywords().all { content.contains(it) }
-        }
+        val rules = snapshot
+        return rules.black.matchesContent(content) && !rules.white.matchesContent(content)
     }
 
     fun shouldBlock(userId: Long = 0L, userName: String? = null): Boolean {
-        return blackList.any { it.matchesUser(userId, userName) }
-                && whiteList.none { it.matchesUser(userId, userName) }
+        val rules = snapshot
+        val uid = userId.takeIf { it != 0L }?.toString()
+        return rules.black.matchesUser(uid, userName) && !rules.white.matchesUser(uid, userName)
     }
-
-    // A missing id (0) or blank name must never match, otherwise one rule saved without a name
-    // would hide every user whose name the server left empty.
-    private fun Block.matchesUser(userId: Long, userName: String?): Boolean =
-        type == Block.TYPE_USER && (
-                (userId != 0L && uid == userId.toString()) ||
-                        (!userName.isNullOrBlank() && username == userName)
-                )
 
     fun ThreadInfo.shouldBlock(): Boolean =
         shouldBlock(title) || shouldBlock(abstractText) || shouldBlock(authorId, author?.name)

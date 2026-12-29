@@ -101,7 +101,7 @@ import com.huanchengfly.tieba.post.utils.TiebaUtil
 import com.huanchengfly.tieba.post.utils.appPreferences
 import kotlinx.collections.immutable.persistentListOf
 
-private val forumGridPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp)
+private val forumGridPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)
 
 private fun getGridCells(isGridMode: Boolean): GridCells =
     if (isGridMode) GridCells.Fixed(2) else GridCells.Fixed(1)
@@ -529,6 +529,7 @@ fun HomePage(
                         EmptyScreen(
                             loggedIn = isLoggedIn,
                             canOpenExplore = canOpenExplore,
+                            isPlaying = isTabActive,
                             onOpenExplore = onOpenExplore
                         )
                     },
@@ -761,6 +762,7 @@ private fun HomePageSkeletonScreen(
 fun EmptyScreen(
     loggedIn: Boolean,
     canOpenExplore: Boolean,
+    isPlaying: Boolean = true,
     onOpenExplore: () -> Unit
 ) {
     val navigator = LocalNavigator.current
@@ -776,6 +778,7 @@ fun EmptyScreen(
             val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(R.raw.lottie_astronaut))
             LottieAnimation(
                 composition = composition,
+                isPlaying = isPlaying,
                 iterations = LottieConstants.IterateForever,
                 modifier = Modifier
                     .fillMaxWidth()

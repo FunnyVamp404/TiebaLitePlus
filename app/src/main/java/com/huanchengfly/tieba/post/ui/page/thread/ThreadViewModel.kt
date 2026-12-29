@@ -32,7 +32,6 @@ import com.huanchengfly.tieba.post.arch.UiEvent
 import com.huanchengfly.tieba.post.arch.UiIntent
 import com.huanchengfly.tieba.post.arch.UiState
 import com.huanchengfly.tieba.post.arch.wrapImmutable
-import com.huanchengfly.tieba.post.removeAt
 import com.huanchengfly.tieba.post.repository.EmptyDataException
 import com.huanchengfly.tieba.post.repository.PbPageRepository
 import com.huanchengfly.tieba.post.ui.common.PbContentRender
@@ -1087,6 +1086,9 @@ sealed interface ThreadPartialChange : PartialChange<ThreadUiState> {
     }
 
     sealed class AgreePost : ThreadPartialChange {
+        abstract val postId: Long
+        abstract val hasAgree: Boolean
+
         private fun List<PostItemData>.updateAgreeStatus(
             postId: Long,
             hasAgree: Int
@@ -1103,34 +1105,26 @@ sealed interface ThreadPartialChange : PartialChange<ThreadUiState> {
         }
 
         override fun reduce(oldState: ThreadUiState): ThreadUiState {
-            return when (this) {
-                is Start -> oldState.copy(
-                    data = oldState.data.updateAgreeStatus(postId, if (hasAgree) 1 else 0)
-                )
-
-                is Success -> oldState.copy(
-                    data = oldState.data.updateAgreeStatus(postId, if (hasAgree) 1 else 0)
-                )
-
-                is Failure -> oldState.copy(
-                    data = oldState.data.updateAgreeStatus(postId, if (hasAgree) 1 else 0)
-                )
-            }
+            val status = if (hasAgree) 1 else 0
+            return oldState.copy(
+                data = oldState.data.updateAgreeStatus(postId, status),
+                latestPosts = oldState.latestPosts.updateAgreeStatus(postId, status)
+            )
         }
 
         data class Start(
-            val postId: Long,
-            val hasAgree: Boolean
+            override val postId: Long,
+            override val hasAgree: Boolean
         ) : AgreePost()
 
         data class Success(
-            val postId: Long,
-            val hasAgree: Boolean
+            override val postId: Long,
+            override val hasAgree: Boolean
         ) : AgreePost()
 
         data class Failure(
-            val postId: Long,
-            val hasAgree: Boolean,
+            override val postId: Long,
+            override val hasAgree: Boolean,
             val errorCode: Int,
             val errorMessage: String
         ) : AgreePost()
@@ -1138,12 +1132,10 @@ sealed interface ThreadPartialChange : PartialChange<ThreadUiState> {
 
     sealed class DeletePost : ThreadPartialChange {
         override fun reduce(oldState: ThreadUiState): ThreadUiState = when (this) {
-            is Success -> {
-                val deletedPostIndex = oldState.data.indexOfFirst { it.post.get { id } == postId }
-                oldState.copy(
-                    data = oldState.data.removeAt(deletedPostIndex),
-                )
-            }
+            is Success -> oldState.copy(
+                data = oldState.data.filterNot { it.post.get { id } == postId }.toImmutableList(),
+                latestPosts = oldState.latestPosts.filterNot { it.post.get { id } == postId }.toImmutableList()
+            )
 
             is Failure -> oldState
         }

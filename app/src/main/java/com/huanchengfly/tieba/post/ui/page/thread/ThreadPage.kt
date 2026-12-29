@@ -80,6 +80,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -178,7 +179,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlin.concurrent.thread
-import kotlin.math.max
 
 private fun getDescText(
     time: Long?,
@@ -532,6 +532,10 @@ fun ThreadPage(
         prop1 = ThreadUiState::hasPrevious,
         initial = true
     )
+    val currentPageMin by viewModel.uiState.collectPartialAsState(
+        prop1 = ThreadUiState::currentPageMin,
+        initial = 0
+    )
     val currentPageMax by viewModel.uiState.collectPartialAsState(
         prop1 = ThreadUiState::currentPageMax,
         initial = 0
@@ -771,12 +775,19 @@ fun ThreadPage(
 
     val jumpToPageDialogState = rememberDialogState()
     PromptDialog(
+        keyboardType = KeyboardType.Number,
+        confirmEnabled = { input ->
+            val p = input.toIntOrNull()
+            p != null && p in 1..totalPage
+        },
         onConfirm = {
+            val targetPage = it.toIntOrNull() ?: return@PromptDialog
+            if (targetPage !in 1..totalPage) return@PromptDialog
             viewModel.send(
                 ThreadUiIntent.Load(
                     threadId = threadId,
                     forumId = forum?.get { id } ?: forumId,
-                    page = it.toInt(),
+                    page = targetPage,
                     seeLz = isSeeLz,
                     sortType = curSortType
                 )
@@ -1430,13 +1441,10 @@ fun ThreadPage(
                                                     .clickable {
                                                         viewModel.send(
                                                             ThreadUiIntent.LoadPrevious(
-                                                                threadId,
-                                                                max(currentPageMax - 1, 1),
-                                                                forumId,
-                                                                postId = data
-                                                                    .first()
-                                                                    .post
-                                                                    .get { id },
+                                                                threadId = threadId,
+                                                                page = (currentPageMin - 1).coerceAtLeast(1),
+                                                                forumId = forumId,
+                                                                postId = data.firstOrNull()?.post?.get { id } ?: 0L,
                                                                 seeLz = isSeeLz,
                                                                 sortType = curSortType,
                                                                 postIds = data.map { it.post.get { id } }

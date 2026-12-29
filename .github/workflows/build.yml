@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      REQUIRE_RELEASE_SIGNING: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
 
     steps:
       - name: Checkout
@@ -38,6 +40,9 @@ jobs:
               "keystore.key.alias=$RELEASE_KEY_ALIAS" \
               "keystore.key.password=$RELEASE_KEY_PASSWORD" > keystore.properties
             echo "Release keystore configured."
+          elif [ "$REQUIRE_RELEASE_SIGNING" = "true" ]; then
+            echo "::error::Release tags require secrets KEYSTORE, RELEASESTOREPASSWORD, RELEASEKEYPASSWORD and variables RELEASE_KEYSTORE, RELEASE_KEY_ALIAS. One or more are missing."
+            exit 1
           else
             echo "Release keystore secrets/vars not configured; falling back to debug signing."
           fi
@@ -49,7 +54,40 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/4.0-dev' }}
 
       - name: Build with Gradle
-        run: ./gradlew assembleRelease
+        run: |
+          if [ "$REQUIRE_RELEASE_SIGNING" = "true" ]; then
+            ./gradlew assembleRelease -PrequireReleaseSigning=true
+          else
+            ./gradlew assembleRelease
+          fi
+
+      - name: Verify release APK signatures
+        if: env.REQUIRE_RELEASE_SIGNING == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          if [[ ! -x "$apksigner" ]]; then
+            echo "::error::Android SDK apksigner is unavailable."
+            exit 1
+          fi
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if (( ${#apks[@]} == 0 )); then
+            echo "::error::No release APK found."
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            if ! certs=$("$apksigner" verify --print-certs "$apk"); then
+              echo "::error::APK signature verification failed for $apk."
+              exit 1
+            fi
+            if ! grep -Eq '^Signer #[0-9]+ certificate( #[0-9]+)? DN: ' <<< "$certs" ||
+               grep -Eiq 'CN[[:space:]]*=[[:space:]]*Android Debug' <<< "$certs"; then
+              echo "::error::Missing signer subject or Android Debug certificate in $apk."
+              exit 1
+            fi
+          done
 
       - name: Read Output Metadata
         id: read_output_metadata

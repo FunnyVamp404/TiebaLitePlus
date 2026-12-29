@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.constraintlayout.compose.ConstraintLayout
@@ -57,9 +58,11 @@ import kotlinx.coroutines.launch
 @Composable
 fun DialogScope.DialogPositiveButton(
     text: String,
+    enabled: Boolean = true,
     onClick: () -> Unit = {}
 ) {
     TextButton(
+        enabled = enabled,
         onClick = {
             onClick()
             dismiss()
@@ -254,6 +257,8 @@ fun PromptDialog(
     confirmText: String = stringResource(id = R.string.button_sure_default),
     cancelText: String = stringResource(id = R.string.button_cancel),
     title: @Composable (DialogScope.() -> Unit)? = null,
+    confirmEnabled: (String) -> Boolean = { true },
+    keyboardType: KeyboardType = KeyboardType.Text,
     content: @Composable (DialogScope.() -> Unit) = {},
 ) {
     var textVal by remember { mutableStateOf(initialValue) }
@@ -267,7 +272,11 @@ fun PromptDialog(
         onDismiss = onCancel,
         title = title,
         buttons = {
-            DialogPositiveButton(text = confirmText, onClick = { onConfirm.invoke(textVal) })
+            DialogPositiveButton(
+                text = confirmText,
+                enabled = confirmEnabled(textVal),
+                onClick = { onConfirm(textVal) }
+            )
             DialogNegativeButton(text = cancelText, onClick = onCancel)
         },
     ) {
@@ -291,9 +300,18 @@ fun PromptDialog(
                     if (onValueChange.invoke(it, textVal)) textVal = it
                 },
                 maxLines = 1,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = keyboardType,
+                    imeAction = ImeAction.Done
+                ),
                 keyboardActions = KeyboardActions(
-                    onDone = { softwareKeyboardController?.hide() }
+                    onDone = {
+                        if (confirmEnabled(textVal)) {
+                            softwareKeyboardController?.hide()
+                            onConfirm(textVal)
+                            dismiss()
+                        }
+                    }
                 ),
                 modifier = Modifier
                     .focusRequester(focusRequester)

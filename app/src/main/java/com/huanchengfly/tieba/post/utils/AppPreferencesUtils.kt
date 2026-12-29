@@ -59,6 +59,8 @@ open class AppPreferencesUtils private constructor(ctx: Context) {
 
     var lastUpdateCheckTime by DataStoreDelegates.long(defaultValue = 0L)
 
+    var lastUpdateAttemptTime by DataStoreDelegates.long(defaultValue = 0L)
+
     var appIcon by DataStoreDelegates.string(
         defaultValue = LauncherIcons.DEFAULT_ICON,
         key = AppIconUtil.PREF_KEY_APP_ICON

@@ -50,8 +50,10 @@ class BlockListViewModel :
 
         private fun BlockListUiIntent.Add.producePartialChange(): Flow<BlockListPartialChange.Add> =
             flow<BlockListPartialChange.Add> {
+                val validKeywords = keywords.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                if (validKeywords.isEmpty()) return@flow
                 val block = Block(
-                    category = category, type = Block.TYPE_KEYWORD, keywords = keywords.toJson()
+                    category = category, type = Block.TYPE_KEYWORD, keywords = validKeywords.toJson()
                 )
                 BlockManager.addBlock(block)
                 emit(BlockListPartialChange.Add.Success(block))

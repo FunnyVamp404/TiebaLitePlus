@@ -58,9 +58,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -121,17 +121,17 @@ import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import com.ramcosta.composedestinations.spec.DestinationStyleBottomSheet
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.litepal.LitePal
-import org.litepal.extension.deleteAllAsync
-import org.litepal.extension.findFirstAsync
+import org.litepal.extension.deleteAll
 import java.util.UUID
-import kotlin.concurrent.thread
 import kotlin.math.max
 
 data class ReplyArgs(
@@ -179,10 +179,18 @@ fun ReplyDialog(
     }
 }
 
-@OptIn(
-    ExperimentalLayoutApi::class,
-    FlowPreview::class
-)
+// Keep blocking LitePal operations serial across disposal and immediate reopening.
+private val draftDispatcher = Dispatchers.IO.limitedParallelism(1)
+private val draftScope = CoroutineScope(SupervisorJob() + draftDispatcher)
+
+private fun saveDraft(hash: String, text: String) {
+    draftScope.launch {
+        runCatching { check(Draft(hash, text).saveOrUpdate("hash = ?", hash)) }
+            .onFailure { Log.e("ReplyPage", "Failed to save draft", it) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReplyPageContent(
     viewModel: ReplyViewModel,
@@ -198,12 +206,12 @@ internal fun ReplyPageContent(
     tbs: String? = null,
     isDialog: Boolean = false,
 ) {
-    val hash = remember(forumId, threadId, postId, subPostId) {
-        "${threadId}_${postId}_${subPostId}".toMD5()
+    val accountUid = AccountUtil.getAccountInfo { uid }.orEmpty()
+    val hash = remember(accountUid, threadId, postId, subPostId) {
+        "${accountUid}_${threadId}_${postId}_${subPostId}".toMD5()
     }
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    val curTbs = remember(tbs) { tbs ?: AccountUtil.getAccountInfo { this.tbs }.orEmpty() }
+    val curTbs = remember(accountUid, tbs) { tbs ?: AccountUtil.getAccountInfo { this.tbs }.orEmpty() }
 
     val isUploading by viewModel.uiState.collectPartialAsState(
         prop1 = ReplyUiState::isUploading,
@@ -232,21 +240,13 @@ internal fun ReplyPageContent(
     )
 
     val keyboardController = LocalSoftwareKeyboardController.current
-    var initialText by remember { mutableStateOf("") }
-    var waitEditTextToSet by remember { mutableStateOf(false) }
-    var editTextView by remember { mutableStateOf<UndoableEditText?>(null) }
+    var editTextView by remember(hash) { mutableStateOf<UndoableEditText?>(null) }
+    var curText by remember(hash) { mutableStateOf("") }
+    var hasUserEdited by remember(hash) { mutableStateOf(false) }
+    var restoringDraft by remember(hash) { mutableStateOf(false) }
+    var draftDeleted by remember(hash) { mutableStateOf(false) }
     fun getText(): String {
         return editTextView?.text?.toString().orEmpty()
-    }
-
-    fun setText(text: String) {
-        if (editTextView != null) {
-            editTextView?.setText(StringUtil.getEmoticonContent(editTextView!!, text))
-            editTextView?.setSelection(text.length)
-        } else {
-            initialText = text
-            waitEditTextToSet = true
-        }
     }
 
     fun insertEmoticon(text: String) {
@@ -258,39 +258,50 @@ internal fun ReplyPageContent(
         }
     }
 
-    val curTextFlow = remember { MutableStateFlow("") }
-    val curText by curTextFlow.collectAsState()
-    LaunchedEffect(Unit) {
-        curTextFlow
-            .sample(500)
-            .distinctUntilChanged()
-            .collect {
-                Log.i("ReplyPage", "collect: $it")
-                if (!replySuccess) {
-                    thread {
-                        Draft(hash, it).saveOrUpdate("hash = ?", hash)
-                    }
-                }
+    LaunchedEffect(hash, editTextView) {
+        val editor = editTextView ?: return@LaunchedEffect
+        val content = withContext(draftDispatcher) {
+            runCatching { LitePal.where("hash = ?", hash).findFirst(Draft::class.java)?.content }
+                .onFailure { Log.e("ReplyPage", "Failed to read draft", it) }
+                .getOrNull()
+        }
+        if (!content.isNullOrEmpty() && !hasUserEdited && !draftDeleted && editor.text.isNullOrEmpty()) {
+            restoringDraft = true
+            try {
+                editor.setText(StringUtil.getEmoticonContent(editor, content))
+                editor.setSelection(editor.length())
+            } finally {
+                restoringDraft = false
             }
+        }
     }
-    LaunchedEffect(Unit) {
-        LitePal.where("hash = ?", hash).findFirstAsync<Draft?>()
-            .listen {
-                if (it != null) {
-                    setText(it.content)
-                }
+    LaunchedEffect(hash, curText, hasUserEdited) {
+        if (!hasUserEdited) return@LaunchedEffect
+        delay(500)
+        if (!draftDeleted && !replySuccess) saveDraft(hash, curText)
+    }
+    DisposableEffect(hash) {
+        onDispose {
+            if (hasUserEdited && !replySuccess && !draftDeleted) {
+                saveDraft(hash, curText)
             }
+        }
     }
-    val textLength by remember { derivedStateOf { curText.length } }
-    val isTextEmpty by remember { derivedStateOf { curText.isEmpty() } }
+    val textLength = curText.length
+    val isTextEmpty = curText.isEmpty()
 
     viewModel.onEvent<ReplyUiEvent.ReplySuccess> {
+        draftDeleted = true
         if (it.expInc.isEmpty()) {
             context.toastShort(R.string.toast_reply_success_default)
         } else {
             context.toastShort(R.string.toast_reply_success, it.expInc)
         }
-        LitePal.deleteAllAsync<Draft>("hash = ?", hash).listen { onBack() }
+        draftScope.launch {
+            runCatching { LitePal.deleteAll<Draft>("hash = ?", hash) }
+                .onFailure { error -> Log.e("ReplyPage", "Failed to delete draft", error) }
+        }.join()
+        onBack()
     }
 
     var waitUploadSuccessToSend by remember { mutableStateOf(false) }
@@ -418,7 +429,7 @@ internal fun ReplyPageContent(
         }
     }
 
-    val canSend by remember { derivedStateOf { !isTextEmpty || selectedImageList.isNotEmpty() } }
+    val canSend = !isTextEmpty || selectedImageList.isNotEmpty()
 
     val textFieldScrollState = rememberScrollState()
 
@@ -466,40 +477,32 @@ internal fun ReplyPageContent(
                     .requiredHeightIn(min = minResult, max = maxResult)
                     .verticalScroll(textFieldScrollState)
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        (View.inflate(
-                            ctx,
-                            R.layout.layout_reply_edit_text,
-                            null
-                        ) as UndoableEditText).apply {
-                            editTextView = this
-                            if (subPostId != null && subPostId != 0L && replyUserName != null) {
-                                hint = ctx.getString(R.string.hint_reply, replyUserName)
-                            }
-                            setOnFocusChangeListener { _, hasFocus ->
-                                if (hasFocus) {
-                                    switchToPanel(NONE)
+                key(hash) {
+                    AndroidView(
+                        factory = { ctx ->
+                            (View.inflate(
+                                ctx,
+                                R.layout.layout_reply_edit_text,
+                                null
+                            ) as UndoableEditText).apply {
+                                editTextView = this
+                                if (subPostId != null && subPostId != 0L && replyUserName != null) {
+                                    hint = ctx.getString(R.string.hint_reply, replyUserName)
                                 }
-                            }
-                            addTextChangedListener(
-                                afterTextChanged = {
-                                    coroutineScope.launch {
-                                        curTextFlow.emit(it?.toString() ?: "")
-                                    }
+                                setOnFocusChangeListener { _, hasFocus ->
+                                    if (hasFocus) switchToPanel(NONE)
                                 }
-                            )
-                            if (waitEditTextToSet) {
-                                waitEditTextToSet = false
-                                this.setText(StringUtil.getEmoticonContent(this, initialText))
-                                this.setSelection(initialText.length)
+                                addTextChangedListener(afterTextChanged = {
+                                    if (!restoringDraft) hasUserEdited = true
+                                    curText = it?.toString().orEmpty()
+                                })
                             }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .wrapContentHeight(align = Alignment.Top)
-                )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight(align = Alignment.Top)
+                    )
+                }
             }
 //            BaseTextField(
 //                value = text,
