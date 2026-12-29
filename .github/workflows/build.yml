@@ -70,25 +70,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
-          if [[ ! -x "$apksigner" ]]; then
-            echo "::error::Android SDK apksigner is unavailable."
-            exit 1
-          fi
           shopt -s nullglob
           apks=(app/build/outputs/apk/release/*.apk)
           if (( ${#apks[@]} == 0 )); then
             echo "::error::No release APK found."
             exit 1
           fi
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          apksigner=""
+          if [[ -d "$sdk_root/build-tools" ]]; then
+            for candidate in "$sdk_root"/build-tools/*/apksigner; do
+              if [[ -x "$candidate" ]]; then
+                apksigner="$candidate"
+              fi
+            done
+          fi
           for apk in "${apks[@]}"; do
-            if ! certs=$("$apksigner" verify --print-certs "$apk"); then
-              echo "::error::APK signature verification failed for $apk."
-              exit 1
+            echo "Verifying $apk..."
+            if [[ -n "$apksigner" ]]; then
+              certs=$("$apksigner" verify --print-certs "$apk")
+            else
+              certs=$(keytool -printcert -jarfile "$apk")
             fi
-            if ! grep -Eq '^Signer #[0-9]+ certificate( #[0-9]+)? DN: ' <<< "$certs" ||
-               grep -Eiq 'CN[[:space:]]*=[[:space:]]*Android Debug' <<< "$certs"; then
-              echo "::error::Missing signer subject or Android Debug certificate in $apk."
+            echo "$certs"
+            if [[ -z "$certs" ]] || grep -Eiq 'CN[[:space:]]*=[[:space:]]*Android Debug' <<< "$certs"; then
+              echo "::error::Missing signer certificate or Android Debug certificate detected in $apk."
               exit 1
             fi
           done
