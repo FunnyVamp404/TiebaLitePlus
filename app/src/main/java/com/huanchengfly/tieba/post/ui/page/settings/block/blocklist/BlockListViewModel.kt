@@ -1,5 +1,7 @@
 package com.huanchengfly.tieba.post.ui.page.settings.block.blocklist
 
+import com.huanchengfly.tieba.post.App
+import com.huanchengfly.tieba.post.R
 import com.huanchengfly.tieba.post.api.retrofit.exception.getErrorMessage
 import com.huanchengfly.tieba.post.arch.*
 import com.huanchengfly.tieba.post.models.database.Block
@@ -52,9 +54,19 @@ class BlockListViewModel :
             flow<BlockListPartialChange.Add> {
                 val validKeywords = keywords.map { it.trim() }.filter { it.isNotBlank() }.distinct()
                 if (validKeywords.isEmpty()) return@flow
-                val block = Block(
-                    category = category, type = Block.TYPE_KEYWORD, keywords = validKeywords.toJson()
-                )
+                val value = when (type) {
+                    Block.TYPE_KEYWORD -> validKeywords.toJson()
+                    Block.TYPE_REGEX -> {
+                        val pattern = validKeywords.single()
+                        require(runCatching { Regex(pattern) }.isSuccess) {
+                            App.INSTANCE.getString(R.string.error_invalid_block_regex)
+                        }
+                        pattern
+                    }
+                    Block.TYPE_IP -> validKeywords.single()
+                    else -> return@flow
+                }
+                val block = Block(category = category, type = type, keywords = value)
                 BlockManager.addBlock(block)
                 emit(BlockListPartialChange.Add.Success(block))
             }.catch { emit(BlockListPartialChange.Add.Failure(it)) }
@@ -72,7 +84,8 @@ sealed interface BlockListUiIntent : UiIntent {
 
     data class Add(
         val category: Int,
-        val keywords: List<String>
+        val keywords: List<String>,
+        val type: Int = Block.TYPE_KEYWORD,
     ) : BlockListUiIntent
 
     data class Delete(

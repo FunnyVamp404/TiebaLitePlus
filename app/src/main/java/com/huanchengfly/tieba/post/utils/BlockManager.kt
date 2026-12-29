@@ -10,6 +10,9 @@ import com.huanchengfly.tieba.post.api.models.protos.resolvedAuthorId
 import com.huanchengfly.tieba.post.models.database.Block
 import com.huanchengfly.tieba.post.models.database.Block.Companion.getKeywords
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.litepal.LitePal
 import org.litepal.extension.delete
 
@@ -20,12 +23,24 @@ object BlockManager {
                 block.getKeywords().filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }
             }.getOrNull()
         }
+        private val regexList: List<Regex> = blocks.filter { it.type == Block.TYPE_REGEX }
+            .mapNotNull { block ->
+                val pattern = block.keywords?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                runCatching { Regex(pattern, RegexOption.IGNORE_CASE) }.getOrNull()
+            }
+        private val ipLocations: Set<String> = blocks.filter { it.type == Block.TYPE_IP }
+            .mapNotNull { it.keywords?.trim()?.takeIf { name -> name.isNotEmpty() } }
+            .toSet()
         private val users = blocks.filter { it.type == Block.TYPE_USER }
         private val uids = users.mapNotNull { it.uid }.toSet()
         private val names = users.mapNotNull { it.username }.toSet()
 
         fun matchesContent(content: String): Boolean =
-            keywordGroups.any { keywords -> keywords.all { content.contains(it) } }
+            keywordGroups.any { keywords -> keywords.all { content.contains(it) } } ||
+                regexList.any { it.containsMatchIn(content) }
+
+        fun matchesIp(ip: String): Boolean =
+            ipLocations.any { ip.contains(it, ignoreCase = true) }
 
         fun matchesUser(uid: String?, name: String?): Boolean =
             (uid != null && uid in uids) || (!name.isNullOrBlank() && name in names)
@@ -39,6 +54,14 @@ object BlockManager {
     @Volatile
     private var snapshot = Snapshot(emptyList())
 
+    private val version = MutableStateFlow(0)
+    val rulesVersion: StateFlow<Int> = version.asStateFlow()
+
+    private fun publish(blocks: List<Block>) {
+        snapshot = Snapshot(blocks)
+        version.value++
+    }
+
     val blackList: List<Block>
         get() = snapshot.black.blocks
 
@@ -48,7 +71,7 @@ object BlockManager {
     @Synchronized
     private fun cacheSavedBlock(block: Block) {
         // An initialization query may already have seen an asynchronous save.
-        snapshot = Snapshot(snapshot.blocks.filterNot { it.id == block.id } + block)
+        publish(snapshot.blocks.filterNot { it.id == block.id } + block)
     }
 
     @Synchronized
@@ -71,12 +94,12 @@ object BlockManager {
     @Synchronized
     fun removeBlock(id: Long) {
         LitePal.delete<Block>(id)
-        snapshot = Snapshot(snapshot.blocks.filterNot { it.id == id })
+        publish(snapshot.blocks.filterNot { it.id == id })
     }
 
     @Synchronized
     fun init() {
-        snapshot = Snapshot(LitePal.findAll(Block::class.java))
+        publish(LitePal.findAll(Block::class.java))
     }
 
     fun shouldBlock(content: String): Boolean {
@@ -90,14 +113,23 @@ object BlockManager {
         return rules.black.matchesUser(uid, userName) && !rules.white.matchesUser(uid, userName)
     }
 
+    fun shouldBlockIp(ipAddress: String?): Boolean {
+        val ip = ipAddress?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val rules = snapshot
+        return rules.black.matchesIp(ip) && !rules.white.matchesIp(ip)
+    }
+
     fun ThreadInfo.shouldBlock(): Boolean =
-        shouldBlock(title) || shouldBlock(abstractText) || shouldBlock(authorId, author?.name)
+        shouldBlock(title) || shouldBlock(abstractText) || shouldBlock(authorId, author?.name) ||
+            shouldBlockIp(author?.ip_address)
 
     fun Post.shouldBlock(): Boolean =
-        shouldBlock(content.plainText) || shouldBlock(resolvedAuthorId, author?.name)
+        shouldBlock(content.plainText) || shouldBlock(resolvedAuthorId, author?.name) ||
+            shouldBlockIp(author?.ip_address)
 
     fun SubPostList.shouldBlock(): Boolean =
-        shouldBlock(content.plainText) || shouldBlock(resolvedAuthorId, author?.name)
+        shouldBlock(content.plainText) || shouldBlock(resolvedAuthorId, author?.name) ||
+            shouldBlockIp(author?.ip_address)
 
     fun MessageListBean.MessageInfoBean.shouldBlock(): Boolean =
         shouldBlock(content.orEmpty()) || shouldBlock(

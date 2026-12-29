@@ -6,11 +6,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -175,7 +173,7 @@ fun HabitSettingsPage(
                 ListPref(
                     key = "forumFabFunction",
                     title = stringResource(id = R.string.settings_forum_fab_function),
-                    defaultValue = "post",
+                    defaultValue = "refresh",
                     leadingIcon = {
                         LeadingIcon {
                             EditorialSettingIcon(
@@ -328,6 +326,23 @@ fun HabitSettingsPage(
                             tint = ExtendedTheme.colors.primary,
                             modifier = Modifier.size(24.dp),
                             delayMillis = 720,
+                        )
+                    }
+                }
+            }
+            prefsItem {
+                SwitchPref(
+                    key = "tapPostToReply",
+                    title = stringResource(id = R.string.title_tap_post_to_reply),
+                    summary = stringResource(id = R.string.summary_tap_post_to_reply),
+                    defaultChecked = false,
+                ) {
+                    LeadingIcon {
+                        EditorialSettingIcon(
+                            kind = "edit",
+                            tint = ExtendedTheme.colors.primary,
+                            modifier = Modifier.size(24.dp),
+                            delayMillis = 780,
                         )
                     }
                 }

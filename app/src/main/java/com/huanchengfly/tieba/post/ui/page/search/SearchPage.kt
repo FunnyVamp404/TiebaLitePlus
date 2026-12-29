@@ -102,8 +102,6 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -117,7 +115,7 @@ data class SearchPageItem(
     val onSelectedSortTypeChange: (Int) -> Unit = {},
 )
 
-@OptIn(ExperimentalFoundationApi::class, FlowPreview::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Destination(
     deepLinks = [
         DeepLink(uriPattern = "tblite://search")
@@ -157,7 +155,6 @@ fun SearchPage(
 
     LaunchedEffect(Unit) {
         snapshotFlow { inputKeyword }
-            .debounce(500)
             .collect {
                 viewModel.send(SearchUiIntent.KeywordInputChanged(it))
             }

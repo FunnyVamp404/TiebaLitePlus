@@ -22,6 +22,7 @@ import androidx.compose.material.IconButton
 import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.runtime.Composable
@@ -29,7 +30,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -51,6 +55,8 @@ import com.huanchengfly.tieba.post.ui.widgets.compose.LazyLoad
 import com.huanchengfly.tieba.post.ui.widgets.compose.ProvideContentColor
 import com.huanchengfly.tieba.post.utils.ImageUtil
 import com.huanchengfly.tieba.post.utils.download
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -66,8 +72,8 @@ private fun ViewPhoto(
         val state = rememberAsyncImageState()
         val progress by remember {
             derivedStateOf {
-                (state.progress?.completedLength?.toFloat() ?: 0f) / (state.progress?.totalLength
-                    ?: 1)
+                val total = (state.progress?.totalLength?.toFloat() ?: 0f).coerceAtLeast(1f)
+                ((state.progress?.completedLength?.toFloat() ?: 0f) / total).coerceIn(0f, 1f)
             }
         }
         val showProgress by remember {
@@ -127,15 +133,16 @@ class PhotoViewActivity : BaseComposeActivityWithParcelable<PhotoViewData>() {
             if (loaded) {
                 val pageCount by remember { derivedStateOf { items.size } }
 
-                val pagerState = rememberPagerState(initialPage = initialIndex) { pageCount }
+                val startPage = initialIndex.coerceIn(0, items.lastIndex)
+                val pagerState = rememberPagerState(initialPage = startPage) { pageCount }
 
-                LaunchedEffect(initialIndex) {
-                    if (pagerState.currentPage != initialIndex) pagerState.scrollToPage(initialIndex)
+                LaunchedEffect(startPage) {
+                    if (pagerState.currentPage != startPage) pagerState.scrollToPage(startPage)
                 }
 
                 LaunchedEffect(pagerState.currentPage, pageCount, loadPicPageData) {
                     loadPicPageData?.let {
-                        val item = items[pagerState.currentPage]
+                        val item = items.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
                         if (pagerState.currentPage == 0 && hasPrev) {
                             viewModel.send(
                                 PhotoViewUiIntent.LoadPrev(
@@ -158,9 +165,13 @@ class PhotoViewActivity : BaseComposeActivityWithParcelable<PhotoViewData>() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     HorizontalPager(
                         state = pagerState,
-                        key = { "${items[it].picId}_${items[it].postId}" }
+                        key = { index ->
+                            items.getOrNull(index)?.let { item ->
+                                "${item.picId}_${item.postId}_${item.overallIndex}"
+                            } ?: "missing_$index"
+                        }
                     ) {
-                        val item = items[it]
+                        val item = items.getOrNull(it) ?: return@HorizontalPager
                         ViewPhoto(
                             imageUri = item.originUrl,
                             modifier = Modifier.fillMaxSize(),
@@ -191,9 +202,9 @@ class PhotoViewActivity : BaseComposeActivityWithParcelable<PhotoViewData>() {
                                     .navigationBarsPadding(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val index = pagerState.currentPage
-                                if (totalAmount > 1) {
-                                    val picIndex = items[index].overallIndex
+                                val current = items.getOrNull(pagerState.currentPage)
+                                if (totalAmount > 1 && current != null) {
+                                    val picIndex = current.overallIndex
                                     Text(
                                         text = "$picIndex / $totalAmount",
                                         modifier = Modifier.weight(1f)
@@ -201,11 +212,12 @@ class PhotoViewActivity : BaseComposeActivityWithParcelable<PhotoViewData>() {
                                 } else {
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
-                                IconButton(onClick = {
+                                IconButton(enabled = current != null, onClick = {
+                                    val url = current?.originUrl ?: return@IconButton
                                     toastShort(R.string.toast_preparing_share_pic)
                                     ImageUtil.download(
                                         this@PhotoViewActivity,
-                                        items[index].originUrl,
+                                        url,
                                         true
                                     ) { uri: Uri ->
                                         val chooser = Intent(Intent.ACTION_SEND).apply {
@@ -228,11 +240,11 @@ class PhotoViewActivity : BaseComposeActivityWithParcelable<PhotoViewData>() {
                                         contentDescription = stringResource(id = R.string.title_share_pic)
                                     )
                                 }
-                                IconButton(onClick = {
-                                    ImageUtil.download(
-                                        this@PhotoViewActivity,
-                                        items[index].originUrl
-                                    )
+                                if (items.size > 1) {
+                                    BatchSaveButton(items)
+                                }
+                                IconButton(enabled = current != null, onClick = {
+                                    current?.let { ImageUtil.download(this@PhotoViewActivity, it.originUrl) }
                                 }) {
                                     Icon(
                                         imageVector = Icons.Rounded.Download,
@@ -243,6 +255,53 @@ class PhotoViewActivity : BaseComposeActivityWithParcelable<PhotoViewData>() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun BatchSaveButton(items: List<PhotoViewItem>) {
+        val scope = rememberCoroutineScope()
+        var total by remember { mutableIntStateOf(0) }
+        var completed by remember { mutableIntStateOf(0) }
+        IconButton(
+            enabled = total == 0,
+            onClick = {
+                if (total != 0) return@IconButton
+                val urls = items.map { it.originUrl }.distinct()
+                completed = 0
+                total = urls.size
+                ImageUtil.withGalleryPermission(this@PhotoViewActivity, onDenied = { total = 0 }) {
+                    scope.launch {
+                        try {
+                            var saved = 0
+                            // Workers take turns on Main. Only the download and disk I/O run off Main.
+                            val queue = urls.iterator()
+                            coroutineScope {
+                                repeat(minOf(3, urls.size)) {
+                                    launch {
+                                        while (queue.hasNext()) {
+                                            val url = queue.next()
+                                            if (ImageUtil.downloadToGallery(this@PhotoViewActivity, url)) {
+                                                saved++
+                                            }
+                                            completed++
+                                        }
+                                    }
+                                }
+                            }
+                            toastShort(R.string.toast_save_all_images, saved, urls.size - saved)
+                        } finally {
+                            total = 0
+                        }
+                    }
+                }
+            }
+        ) {
+            if (total > 0) {
+                Text("$completed/$total", fontSize = 12.sp)
+            } else {
+                Icon(Icons.Rounded.DoneAll, stringResource(R.string.title_save_all_images))
             }
         }
     }

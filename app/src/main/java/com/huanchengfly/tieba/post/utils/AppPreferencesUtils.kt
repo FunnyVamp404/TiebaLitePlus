@@ -119,7 +119,7 @@ open class AppPreferencesUtils private constructor(ctx: Context) {
 
     var fontScale by DataStoreDelegates.float(defaultValue = 1.0f)
 
-    var forumFabFunction by DataStoreDelegates.string(defaultValue = "post")
+    var forumFabFunction by DataStoreDelegates.string(defaultValue = "refresh")
 
     var hideBlockedContent by DataStoreDelegates.boolean(defaultValue = false)
 
@@ -128,6 +128,8 @@ open class AppPreferencesUtils private constructor(ctx: Context) {
     var hideForumIntroAndStat by DataStoreDelegates.boolean(defaultValue = false)
 
     var hideMedia by DataStoreDelegates.boolean(defaultValue = false)
+
+    var tapPostToReply by DataStoreDelegates.boolean(defaultValue = false)
 
     var hideReply by DataStoreDelegates.boolean(defaultValue = false)
 

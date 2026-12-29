@@ -40,6 +40,7 @@ import com.huanchengfly.tieba.post.utils.PermissionUtils.PermissionData
 import com.huanchengfly.tieba.post.utils.PermissionUtils.askPermission
 import com.huanchengfly.tieba.post.utils.ThemeUtil.isNightMode
 import com.zhihu.matisse.MimeType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -291,122 +292,100 @@ object ImageUtil {
             if (taskCallback != null) downloadForShare(context, url, taskCallback)
             return
         }
+        if (url.isNullOrBlank()) return
+        withGalleryPermission(context) {
+            CoroutineScope(Dispatchers.Main).launch {
+                val path = saveGalleryImage(context, url) ?: return@launch
+                Toast.makeText(
+                    context, context.getString(R.string.toast_photo_saved, path), Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun withGalleryPermission(
+        context: Context,
+        onDenied: (() -> Unit)? = null,
+        onGranted: () -> Unit,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            downloadAboveQ(context, url)
+            onGranted()
             return
         }
         askPermission(
             context,
             PermissionData(
-                listOf(
-                    PermissionUtils.READ_EXTERNAL_STORAGE,
-                    PermissionUtils.WRITE_EXTERNAL_STORAGE
-                ),
+                listOf(PermissionUtils.READ_EXTERNAL_STORAGE, PermissionUtils.WRITE_EXTERNAL_STORAGE),
                 context.getString(R.string.tip_permission_storage)
             ),
-            R.string.toast_no_permission_save_photo
-        ) {
-            downloadBelowQ(context, url)
-        }
+            R.string.toast_no_permission_save_photo,
+            onGranted,
+            onDenied
+        )
     }
 
-    private fun downloadAboveQ(context: Context, url: String?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return
-        }
-        CoroutineScope(Dispatchers.IO).launch {
-            val downloadResult = DownloadRequest(context, url).execute()
-            if (downloadResult is DownloadResult.Success) {
-                var mimeType = MimeType.JPEG.toString()
-                var fileName = URLUtil.guessFileName(url, null, mimeType)
-                downloadResult.data.data.newInputStream().use { inputStream ->
-                    if (isGifFile(inputStream)) {
-                        mimeType = MimeType.GIF.toString()
-                        fileName = FileUtil.changeFileExtension(fileName, ".gif")
-                    }
-                }
-                downloadResult.data.data.newInputStream().use { inputStream ->
-                    val relativePath =
-                        Environment.DIRECTORY_PICTURES + File.separator + FileUtil.FILE_FOLDER
-                    val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
-                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                        put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-                        put(MediaStore.Images.Media.DESCRIPTION, fileName)
-                    }
-                    val cr = context.contentResolver
-                    val uri: Uri = runCatching {
-                        cr.insert(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            values
-                        )
-                    }.getOrNull() ?: return@launch
-                    try {
-                        cr.openFileDescriptor(uri, "w")?.use {
-                            FileOutputStream(it.fileDescriptor).use { outputStream ->
-                                inputStream.copyTo(outputStream)
-                            }
-                        }
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.toast_photo_saved, relativePath),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                        cr.delete(uri, null, null)
-                    }
-                }
-            }
-        }
-    }
+    suspend fun downloadToGallery(context: Context, url: String): Boolean =
+        saveGalleryImage(context, url) != null
 
-    private fun downloadBelowQ(context: Context, url: String?) {
-        CoroutineScope(Dispatchers.IO).launch {
-            val downloadResult = DownloadRequest(context, url).execute()
-            if (downloadResult is DownloadResult.Success) {
-                var fileName = URLUtil.guessFileName(url, null, MimeType.JPEG.toString())
-                downloadResult.data.data.newInputStream().use { inputStream ->
-                    if (isGifFile(inputStream)) {
-                        fileName = FileUtil.changeFileExtension(fileName, ".gif")
-                    }
-                }
-                downloadResult.data.data.newInputStream().use { inputStream ->
-                    val pictureFolder =
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-                    val appDir = File(pictureFolder, FileUtil.FILE_FOLDER)
-                    val dirExists =
-                        withContext(Dispatchers.IO) { appDir.exists() || appDir.mkdirs() }
-                    if (dirExists) {
-                        val destFile = File(appDir, fileName)
-                        if (!destFile.exists()) {
-                            withContext(Dispatchers.IO) {
-                                destFile.createNewFile()
+    private suspend fun saveGalleryImage(context: Context, url: String): String? =
+        withContext(Dispatchers.IO) {
+            if (url.isBlank()) return@withContext null
+            try {
+                val result = DownloadRequest(context, url).execute()
+                if (result !is DownloadResult.Success) return@withContext null
+                val source = result.data.data
+                val gif = source.newInputStream().use { isGifFile(it) }
+                val mimeType = if (gif) MimeType.GIF.toString() else MimeType.JPEG.toString()
+                val guessedName = URLUtil.guessFileName(url, null, mimeType)
+                val fileName = if (gif) FileUtil.changeFileExtension(guessedName, ".gif") else guessedName
+                source.newInputStream().use { input ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val path = Environment.DIRECTORY_PICTURES + File.separator + FileUtil.FILE_FOLDER
+                        val values = ContentValues().apply {
+                            put(MediaStore.Images.Media.RELATIVE_PATH, path)
+                            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                            put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                        val resolver = context.contentResolver
+                        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: return@withContext null
+                        try {
+                            checkNotNull(resolver.openOutputStream(uri)).use { output ->
+                                check(input.copyTo(output) > 0)
                             }
+                            values.clear()
+                            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                            check(resolver.update(uri, values, null, null) > 0)
+                            path
+                        } catch (error: Exception) {
+                            runCatching { resolver.delete(uri, null, null) }
+                            throw error
                         }
-                        destFile.outputStream().use { outputStream ->
-                            inputStream.copyTo(outputStream)
+                    } else {
+                        val pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                        val dir = File(pictures, FileUtil.FILE_FOLDER)
+                        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return@withContext null
+                        var file = File(dir, fileName)
+                        if (!file.createNewFile()) {
+                            file = File.createTempFile("image_", if (gif) ".gif" else ".jpg", dir)
                         }
-                        context.sendBroadcast(
-                            Intent(
-                                Intent.ACTION_MEDIA_SCANNER_SCAN_FILE,
-                                Uri.fromFile(File(destFile.path))
-                            )
-                        )
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.toast_photo_saved, destFile.path),
-                                Toast.LENGTH_SHORT
-                            ).show()
+                        try {
+                            file.outputStream().use { output -> check(input.copyTo(output) > 0) }
+                        } catch (error: Exception) {
+                            file.delete()
+                            throw error
                         }
+                        context.sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(file)))
+                        file.path
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
         }
-    }
 
     private fun checkGifFile(file: File) {
         if (isGifFile(file)) {

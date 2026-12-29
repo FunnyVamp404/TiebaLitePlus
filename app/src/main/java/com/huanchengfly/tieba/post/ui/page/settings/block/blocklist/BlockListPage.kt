@@ -2,6 +2,7 @@ package com.huanchengfly.tieba.post.ui.page.settings.block.blocklist
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Icon
 import androidx.compose.material.MaterialTheme
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,15 +44,16 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.gson.reflect.TypeToken
 import com.huanchengfly.tieba.post.R
 import com.huanchengfly.tieba.post.arch.collectPartialAsState
 import com.huanchengfly.tieba.post.arch.onEvent
 import com.huanchengfly.tieba.post.arch.pageViewModel
 import com.huanchengfly.tieba.post.models.database.Block
+import com.huanchengfly.tieba.post.models.database.Block.Companion.getKeywords
 import com.huanchengfly.tieba.post.ui.common.theme.compose.ExtendedTheme
 import com.huanchengfly.tieba.post.ui.page.main.BottomNavigationDivider
 import com.huanchengfly.tieba.post.ui.widgets.compose.BackNavigationIcon
+import com.huanchengfly.tieba.post.ui.widgets.compose.Chip
 import com.huanchengfly.tieba.post.ui.widgets.compose.LocalSnackbarHostState
 import com.huanchengfly.tieba.post.ui.widgets.compose.LongClickMenu
 import com.huanchengfly.tieba.post.ui.widgets.compose.MyLazyColumn
@@ -61,7 +65,6 @@ import com.huanchengfly.tieba.post.ui.widgets.compose.TitleCentredToolbar
 import com.huanchengfly.tieba.post.ui.widgets.compose.placeholder.placeholder
 import com.huanchengfly.tieba.post.ui.widgets.compose.rememberDialogState
 import com.huanchengfly.tieba.post.ui.widgets.compose.states.StateScreen
-import com.huanchengfly.tieba.post.utils.GsonUtil
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import kotlinx.coroutines.launch
@@ -76,16 +79,21 @@ fun BlockListPage(
     navigator: DestinationsNavigator,
 ) {
     var addBlockCategory by remember { mutableStateOf(Block.CATEGORY_BLACK_LIST) }
+    var ruleType by remember { mutableIntStateOf(Block.TYPE_KEYWORD) }
     val dialogState = rememberDialogState()
     PromptDialog(
         confirmEnabled = { it.isNotBlank() },
         onConfirm = {
-            val keywords = it.trim().split(Regex("\\s+")).filter { k -> k.isNotBlank() }.distinct()
-            if (keywords.isEmpty()) return@PromptDialog
+            val keywords = if (ruleType == Block.TYPE_KEYWORD) {
+                it.trim().split(Regex("\\s+"))
+            } else {
+                listOf(it.trim())
+            }
             viewModel.send(
                 BlockListUiIntent.Add(
                     category = addBlockCategory,
-                    keywords = keywords
+                    keywords = keywords,
+                    type = ruleType
                 )
             )
         },
@@ -97,7 +105,24 @@ fun BlockListPage(
             )
         }
     ) {
-        Text(text = stringResource(id = R.string.tip_add_block))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(Block.TYPE_KEYWORD, Block.TYPE_REGEX, Block.TYPE_IP).forEach { type ->
+                Chip(
+                    text = stringResource(ruleLabel(type)),
+                    invertColor = type == ruleType,
+                    onClick = { ruleType = type }
+                )
+            }
+        }
+        val hint = when (ruleType) {
+            Block.TYPE_REGEX -> R.string.tip_add_regex
+            Block.TYPE_IP -> R.string.tip_add_ip
+            else -> R.string.tip_add_block
+        }
+        Text(text = stringResource(hint))
     }
 
     val context = LocalContext.current
@@ -172,6 +197,7 @@ fun BlockListPage(
                             .weight(1f)
                             .clickable {
                                 addBlockCategory = Block.CATEGORY_BLACK_LIST
+                                ruleType = Block.TYPE_KEYWORD
                                 dialogState.show()
                             }
                             .padding(16.dp),
@@ -195,6 +221,7 @@ fun BlockListPage(
                             .weight(1f)
                             .clickable {
                                 addBlockCategory = Block.CATEGORY_WHITE_LIST
+                                ruleType = Block.TYPE_KEYWORD
                                 dialogState.show()
                             }
                             .padding(16.dp),
@@ -303,39 +330,40 @@ private fun BlockItem(
             imageVector = if (item.type == Block.TYPE_USER) Icons.Outlined.AccountCircle else ImageVector.vectorResource(
                 id = R.drawable.ic_comment_new
             ),
-            contentDescription = if (item.type == Block.TYPE_USER) stringResource(
-                id = R.string.block_type_user
-            ) else stringResource(
-                id = R.string.block_type_keywords
-            )
+            contentDescription = null
         )
         Spacer(modifier = Modifier.width(16.dp))
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Text(
+                text = stringResource(ruleLabel(item.type)),
+                color = ExtendedTheme.colors.primary,
+                style = MaterialTheme.typography.caption
+            )
+            val value = remember(item) {
+                when (item.type) {
+                    Block.TYPE_USER -> item.username.orEmpty()
+                    Block.TYPE_KEYWORD -> runCatching { item.getKeywords().joinToString(" ") }
+                        .getOrDefault(item.keywords.orEmpty())
+                    else -> item.keywords.orEmpty()
+                }
+            }
+            Text(text = value, style = MaterialTheme.typography.subtitle1)
             if (item.type == Block.TYPE_USER) {
-                Text(
-                    text = "${item.username}",
-                    style = MaterialTheme.typography.subtitle1
-                )
                 Text(
                     text = "UID: ${item.uid}",
                     style = MaterialTheme.typography.caption
                 )
-            } else {
-                val keywordsList: List<String> = runCatching {
-                    GsonUtil.getGson()
-                        .fromJson<List<String>>(
-                            item.keywords ?: "[]",
-                            object : TypeToken<List<String>>() {}.type
-                        )
-                }.getOrDefault(emptyList())
-                Text(
-                    text = keywordsList.joinToString(" "),
-                    style = MaterialTheme.typography.subtitle1
-                )
             }
         }
     }
+}
+
+private fun ruleLabel(type: Int): Int = when (type) {
+    Block.TYPE_REGEX -> R.string.block_type_regex
+    Block.TYPE_IP -> R.string.block_type_ip
+    Block.TYPE_USER -> R.string.block_type_user
+    else -> R.string.block_type_keywords
 }

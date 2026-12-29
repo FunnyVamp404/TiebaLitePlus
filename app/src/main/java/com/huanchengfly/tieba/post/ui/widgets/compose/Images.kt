@@ -2,11 +2,9 @@ package com.huanchengfly.tieba.post.ui.widgets.compose
 
 import android.content.Context
 import android.graphics.Color
-import android.util.Log
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -232,7 +230,10 @@ fun NetworkImage(
 ) {
     val context = LocalContext.current
 
-    var shouldLoad by remember { mutableStateOf(shouldLoadImage(context, skipNetworkCheck)) }
+    val imageLoadType = context.appPreferences.imageLoadType
+    var shouldLoad by remember(imageUri, skipNetworkCheck, imageLoadType) {
+        mutableStateOf(shouldLoadImage(context, skipNetworkCheck))
+    }
     val enableClick = remember(photoViewData, shouldLoad) { photoViewData != null || !shouldLoad }
 
     val colorMask =
@@ -282,7 +283,7 @@ fun NetworkImage(
 
     Box(
         modifier = Modifier
-            .pointerInput(enableClick) {
+            .pointerInput(enableClick, imageUri, skipNetworkCheck, imageLoadType, photoViewData) {
                 if (enableClick) {
                     detectTapGestures(
                         onLongPress = {
@@ -305,11 +306,6 @@ fun NetworkImage(
                             }
                         }
                     )
-                }
-            }
-            .pointerInput(Unit) {
-                detectDragGesturesAfterLongPress { change, dragAmount ->
-                    Log.i("NetworkImage", "dragAmount: $dragAmount")
                 }
             }
             .then(modifier)

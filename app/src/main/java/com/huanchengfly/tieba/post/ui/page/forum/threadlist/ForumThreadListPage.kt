@@ -28,6 +28,7 @@ import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -66,6 +67,7 @@ import com.huanchengfly.tieba.post.ui.widgets.compose.LocalSnackbarHostState
 import com.huanchengfly.tieba.post.ui.widgets.compose.MyLazyColumn
 import com.huanchengfly.tieba.post.ui.widgets.compose.feedBackdropColor
 import com.huanchengfly.tieba.post.ui.widgets.compose.feedCardSurface
+import com.huanchengfly.tieba.post.utils.BlockManager.shouldBlock
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
@@ -168,6 +170,7 @@ private fun TopThreadItem(
 private fun ThreadList(
     state: LazyListState,
     items: ImmutableList<ThreadItemData>,
+    blockRulesVersion: Int,
     onItemClicked: (ThreadInfo) -> Unit,
     onItemReplyClicked: (ThreadInfo) -> Unit,
     onAgree: (ThreadInfo) -> Unit,
@@ -222,7 +225,8 @@ private fun ThreadList(
                     else ItemType.PlainText
                 }
             }
-        ) { _, (holder, blocked) ->
+        ) { _, (holder) ->
+            val blocked = remember(blockRulesVersion, holder) { holder.get().shouldBlock() }
             BlockableContent(
                 blocked = blocked,
                 blockedTip = { BlockTip(text = { Text(text = stringResource(id = R.string.tip_blocked_thread)) }) },
@@ -261,6 +265,7 @@ private fun ThreadList(
 @OptIn(ExperimentalMaterialApi::class)
 @Composable
 fun ForumThreadListPage(
+    blockRulesVersion: Int,
     forumId: Long,
     forumName: String,
     isGood: Boolean = false,
@@ -391,6 +396,7 @@ fun ForumThreadListPage(
                 ThreadList(
                     state = lazyListState,
                     items = threadList,
+                    blockRulesVersion = blockRulesVersion,
                     onItemClicked = {
                         navigator.navigate(
                             ThreadPageDestination(

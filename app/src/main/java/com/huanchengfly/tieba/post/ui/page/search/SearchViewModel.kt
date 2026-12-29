@@ -3,7 +3,6 @@ package com.huanchengfly.tieba.post.ui.page.search
 import com.huanchengfly.tieba.post.App
 import com.huanchengfly.tieba.post.R
 import com.huanchengfly.tieba.post.api.TiebaApi
-import com.huanchengfly.tieba.post.api.models.protos.searchSug.SearchSugResponse
 import com.huanchengfly.tieba.post.api.retrofit.exception.getErrorCode
 import com.huanchengfly.tieba.post.api.retrofit.exception.getErrorMessage
 import com.huanchengfly.tieba.post.arch.BaseViewModel
@@ -19,16 +18,16 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flatMapConcat
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.onEach
 import org.litepal.LitePal
 import org.litepal.extension.delete
 import org.litepal.extension.deleteAll
@@ -74,18 +73,20 @@ class SearchViewModel :
                 intentFlow.filterIsInstance<SearchUiIntent.SubmitKeyword>()
                     .flatMapConcat { it.producePartialChange() },
                 intentFlow.filterIsInstance<SearchUiIntent.KeywordInputChanged>()
-                    .flatMapConcat { it.producePartialChange() },
+                    .distinctUntilChanged()
+                    .flatMapLatest { it.producePartialChange() },
             )
 
+        private const val HISTORY_LIMIT = 30
+
+        private fun recentHistory(): List<SearchHistory> =
+            LitePal.order("timestamp DESC, id DESC").limit(HISTORY_LIMIT).find<SearchHistory>()
+
         private fun produceInitPartialChange() = flow<SearchPartialChange.Init> {
-            emit(
-                SearchPartialChange.Init.Success(
-                    LitePal.order("timestamp DESC").find<SearchHistory>()
-                )
-            )
+            emit(SearchPartialChange.Init.Success(recentHistory()))
         }.catch {
             emit(SearchPartialChange.Init.Failure(it.getErrorCode(), it.getErrorMessage()))
-        }
+        }.flowOn(Dispatchers.IO)
 
         private fun produceClearHistoryPartialChange() =
             flow<SearchPartialChange.ClearSearchHistory> {
@@ -104,29 +105,34 @@ class SearchViewModel :
             }.flowOn(Dispatchers.IO)
 
         private fun SearchUiIntent.SubmitKeyword.producePartialChange() =
-            flowOf(keyword.trim())
-                .onEach {
-                    if (it.isNotBlank()) {
-                        runCatching {
-                            SearchHistory(it).saveOrUpdate("content = ?", it)
-                        }
-                    }
-                }
-                .map { SearchPartialChange.SubmitKeyword(it) }
-
-        private fun SearchUiIntent.KeywordInputChanged.producePartialChange() =
-            if (keyword.isNotBlank()) {
-                TiebaApi.getInstance().searchSuggestionsFlow(keyword)
-                    .map<SearchSugResponse, SearchPartialChange.KeywordInputChanged> {
-                        SearchPartialChange.KeywordInputChanged.Success(
-                            it.data_?.list ?: listOf()
+            flow<SearchPartialChange.SubmitKeyword> {
+                val query = keyword.trim()
+                val histories = if (query.isEmpty()) null else runCatching {
+                    SearchHistory(query).saveOrUpdate("content = ?", query)
+                    val recent = recentHistory()
+                    if (recent.size == HISTORY_LIMIT) {
+                        val last = recent.last()
+                        LitePal.deleteAll<SearchHistory>(
+                            "timestamp < ? OR (timestamp = ? AND id < ?)",
+                            last.timestamp.toString(), last.timestamp.toString(), last.id.toString()
                         )
                     }
-                    .catch {
-                        emit(SearchPartialChange.KeywordInputChanged.Failure(it.getErrorMessage()))
-                    }
-            } else {
-                flowOf(SearchPartialChange.KeywordInputChanged.Success(emptyList()))
+                    recent
+                }.getOrNull()
+                emit(SearchPartialChange.SubmitKeyword(query, histories))
+            }.flowOn(Dispatchers.IO)
+
+        private fun SearchUiIntent.KeywordInputChanged.producePartialChange() =
+            flow<SearchPartialChange.KeywordInputChanged> {
+                emit(SearchPartialChange.KeywordInputChanged.Success(emptyList()))
+                if (keyword.isBlank()) return@flow
+                // Delay inside flatMapLatest so even clearing the input cancels the previous request.
+                delay(500)
+                TiebaApi.getInstance().searchSuggestionsFlow(keyword).collect { response ->
+                    emit(SearchPartialChange.KeywordInputChanged.Success(response.data_?.list.orEmpty()))
+                }
+            }.catch {
+                emit(SearchPartialChange.KeywordInputChanged.Failure(it.getErrorMessage()))
             }
     }
 }
@@ -185,7 +191,10 @@ sealed interface SearchPartialChange : PartialChange<SearchUiState> {
         ) : DeleteSearchHistory()
     }
 
-    data class SubmitKeyword(val keyword: String) : SearchPartialChange {
+    data class SubmitKeyword(
+        val keyword: String,
+        val histories: List<SearchHistory>?,
+    ) : SearchPartialChange {
         override fun reduce(oldState: SearchUiState): SearchUiState {
             if (keyword.isEmpty()) {
                 return oldState.copy(
@@ -193,13 +202,10 @@ sealed interface SearchPartialChange : PartialChange<SearchUiState> {
                     suggestions = persistentListOf()
                 )
             }
-            val newSearchHistories = (oldState.searchHistories
-                .filterNot { it.content == keyword } + SearchHistory(content = keyword))
-                .sortedByDescending { it.timestamp }
             return oldState.copy(
                 keyword = keyword,
                 isKeywordEmpty = false,
-                searchHistories = newSearchHistories.toImmutableList()
+                searchHistories = histories?.toImmutableList() ?: oldState.searchHistories
             )
         }
     }

@@ -1,6 +1,5 @@
 package com.huanchengfly.tieba.post.ui.page.thread
 
-import android.util.Log
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -31,27 +30,38 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.Icon
+import androidx.compose.material.IconButton
 import androidx.compose.material.LocalContentColor
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.ModalBottomSheetLayout
 import androidx.compose.material.ModalBottomSheetValue
+import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.ProvideTextStyle
 import androidx.compose.material.SnackbarDuration
 import androidx.compose.material.SnackbarResult
 import androidx.compose.material.Surface
 import androidx.compose.material.Text
+import androidx.compose.material.TextFieldDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AlignVerticalTop
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Numbers
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.material.pullrefresh.pullRefresh
@@ -60,17 +70,23 @@ import androidx.compose.material.rememberModalBottomSheetState
 import androidx.compose.material.rememberScaffoldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
@@ -163,6 +179,8 @@ import com.huanchengfly.tieba.post.ui.widgets.compose.feedBackdropColor
 import com.huanchengfly.tieba.post.ui.widgets.compose.rememberDialogState
 import com.huanchengfly.tieba.post.ui.widgets.compose.rememberMenuState
 import com.huanchengfly.tieba.post.ui.widgets.compose.states.StateScreen
+import com.huanchengfly.tieba.post.utils.BlockManager
+import com.huanchengfly.tieba.post.utils.BlockManager.shouldBlock
 import com.huanchengfly.tieba.post.utils.DateTimeUtils.getRelativeTimeString
 import com.huanchengfly.tieba.post.utils.HistoryUtil
 import com.huanchengfly.tieba.post.utils.StringUtil
@@ -175,10 +193,23 @@ import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
-import kotlin.concurrent.thread
+import kotlin.math.abs
 
 private fun getDescText(
     time: Long?,
@@ -427,7 +458,7 @@ private fun ThreadLoadMoreIndicator(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterialApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterialApi::class, FlowPreview::class)
 @Destination(
     deepLinks = [
         DeepLink(uriPattern = "tblite://thread/{threadId}"),
@@ -472,6 +503,7 @@ fun ThreadPage(
         viewModel.initialized = true
     }
     val scaffoldState = rememberScaffoldState()
+    val blockRulesVersion by BlockManager.rulesVersion.collectAsState()
     val data by viewModel.uiState.collectPartialAsState(
         prop1 = ThreadUiState::data,
         initial = persistentListOf()
@@ -611,19 +643,29 @@ fun ThreadPage(
     LaunchedEffect(bottomSheetState.isVisible) {
         if (bottomSheetState.isVisible) menuOpenTrigger++
     }
-    val lastVisibilityPost by remember {
-        derivedStateOf {
-            data.firstOrNull { (post) ->
-                val lastPostKey = lazyListState.layoutInfo.visibleItemsInfo.lastOrNull { info ->
-                    info.key is String && (info.key as String).startsWith("Post_")
-                }?.key as String?
-                lastPostKey?.endsWith(post.get { id }.toString()) == true
-            }?.post ?: firstPost
+    // Mirror MyLazyColumn, including its always-present first post and previous-page slots.
+    val postsByIndex = remember(firstPost, data, latestPosts, curSortType, isRefreshing) {
+        buildMap<Int, Post> {
+            firstPost?.let { put(0, it.get()) }
+            val descending = curSortType == ThreadSortType.SORT_TYPE_DESC
+            val latestSize = if (latestPosts.isEmpty()) 0 else latestPosts.size + 1
+            val repliesStart = 2 + if (descending) latestSize else 0
+            val replySlots = if (!isRefreshing && data.isEmpty()) 1 else data.size
+            val latestStart = if (descending) 1 else 2 + replySlots + 1
+            if (descending) latestPosts.forEachIndexed { i, item -> put(latestStart + i, item.post.get()) }
+            data.forEachIndexed { i, item -> put(repliesStart + i, item.post.get()) }
+            if (!descending) latestPosts.forEachIndexed { i, item -> put(latestStart + i, item.post.get()) }
         }
     }
-    val lastVisibilityPostId by remember {
-        derivedStateOf { lastVisibilityPost?.get { id } ?: 0L }
+    val currentPosts by rememberUpdatedState(postsByIndex)
+    val lastVisibilityPost by remember(lazyListState) {
+        derivedStateOf {
+            lazyListState.layoutInfo.visibleItemsInfo.asReversed()
+                .firstNotNullOfOrNull { currentPosts[it.index] }
+        }
     }
+    var searchVisible by remember { mutableStateOf(false) }
+    var pendingFloor by remember { mutableIntStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val openBottomSheet = {
@@ -655,7 +697,25 @@ fun ThreadPage(
         }
     }
     viewModel.onEvent<ThreadUiEvent.LoadSuccess> {
-        if (it.page > 1 || waitLoadSuccessAndScrollToFirstReply) {
+        if (pendingFloor > 0) {
+            // The event is emitted before the reducer publishes the new list.
+            val target = pendingFloor
+            val page = it.page
+            // Pagination can supersede the exact response before Compose observes it.
+            withTimeoutOrNull(2000L) {
+                snapshotFlow {
+                    val state = viewModel.uiState.value
+                    !isRefreshing && !state.isRefreshing &&
+                        page in currentPageMin..currentPageMax &&
+                        data == state.data && latestPosts == state.latestPosts
+                }.first { it }
+            }
+            withFrameNanos { }
+            if (pendingFloor != target) return@onEvent
+            val index = currentPosts.entries.minByOrNull { abs(it.value.floor - target) }?.key
+            pendingFloor = 0
+            if (index != null) lazyListState.animateScrollToItem(index)
+        } else if (it.page > 1 || waitLoadSuccessAndScrollToFirstReply) {
             waitLoadSuccessAndScrollToFirstReply = false
             lazyListState.animateScrollToItem(1)
         }
@@ -690,29 +750,38 @@ fun ThreadPage(
         )
     }
 
+    LaunchedEffect(isError, error) {
+        if (isError) pendingFloor = 0
+    }
     val updateCollectMarkDialogState = rememberDialogState()
     var readFloorBeforeBack by remember {
         mutableIntStateOf(1)
     }
+    var markPostId by remember { mutableStateOf(0L) }
     ConfirmDialog(
         dialogState = updateCollectMarkDialogState,
         onConfirm = {
-            coroutineScope.launch {
-                navigator.navigateUp()
-                if (lastVisibilityPostId != 0L) {
-                    TiebaApi.getInstance()
-                        .addStoreFlow(threadId, lastVisibilityPostId)
+            val pid = markPostId
+            if (pid != 0L) {
+                val appContext = context.applicationContext
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    TiebaApi.getInstance().addStoreFlow(threadId, pid)
                         .catch {
-                            context.toastShort(
-                                R.string.message_update_collect_mark_failed,
-                                it.getErrorMessage()
-                            )
+                            withContext(Dispatchers.Main) {
+                                appContext.toastShort(
+                                    R.string.message_update_collect_mark_failed,
+                                    it.getErrorMessage()
+                                )
+                            }
                         }
                         .collect {
-                            context.toastShort(R.string.message_update_collect_mark_success)
+                            withContext(Dispatchers.Main) {
+                                appContext.toastShort(R.string.message_update_collect_mark_success)
+                            }
                         }
                 }
             }
+            navigator.navigateUp()
         },
         onCancel = {
             navigator.navigateUp()
@@ -720,17 +789,23 @@ fun ThreadPage(
     ) {
         Text(text = stringResource(R.string.message_update_collect_mark, readFloorBeforeBack))
     }
-    MyBackHandler(
-        enabled = isCollected && !bottomSheetState.isVisible,
-        currentScreen = ThreadPageDestination
-    ) {
-        readFloorBeforeBack = lastVisibilityPost?.get { floor } ?: 0
-        if (readFloorBeforeBack != 0) {
-            updateCollectMarkDialogState.show()
-        } else {
-            navigator.navigateUp()
+    fun handleBack() {
+        val visible = lastVisibilityPost
+        when {
+            bottomSheetState.isVisible -> closeBottomSheet()
+            searchVisible -> searchVisible = false
+            isCollected && visible != null && visible.floor > 0 -> {
+                readFloorBeforeBack = visible.floor
+                markPostId = visible.id
+                updateCollectMarkDialogState.show()
+            }
+            else -> navigator.navigateUp()
         }
     }
+    MyBackHandler(
+        enabled = (searchVisible || isCollected) && !bottomSheetState.isVisible,
+        currentScreen = ThreadPageDestination
+    ) { handleBack() }
 
     val confirmDeleteDialogState = rememberDialogState()
     var deletePost by remember { mutableStateOf<ImmutableHolder<Post>?>(null) }
@@ -773,6 +848,36 @@ fun ThreadPage(
         )
     }
 
+    val jumpToFloorDialogState = rememberDialogState()
+    PromptDialog(
+        dialogState = jumpToFloorDialogState,
+        title = { Text(stringResource(R.string.title_jump_floor)) },
+        keyboardType = KeyboardType.Number,
+        confirmEnabled = { (it.toIntOrNull() ?: 0) >= 1 },
+        onConfirm = { input ->
+            val targetFloor = input.toIntOrNull() ?: return@PromptDialog
+            val index = postsByIndex.entries.firstOrNull { it.value.floor == targetFloor }?.key
+            if (index != null) {
+                pendingFloor = 0
+                coroutineScope.launch { lazyListState.animateScrollToItem(index) }
+            } else {
+                val estimatedPage = ((targetFloor - 1) / 30 + 1).coerceIn(1, totalPage.coerceAtLeast(1))
+                pendingFloor = targetFloor
+                viewModel.send(
+                    ThreadUiIntent.Load(
+                        threadId = threadId,
+                        forumId = forum?.get { id } ?: forumId,
+                        page = estimatedPage,
+                        seeLz = isSeeLz,
+                        sortType = curSortType
+                    )
+                )
+            }
+        }
+    ) {
+        Text(stringResource(R.string.tip_jump_floor))
+    }
+
     val jumpToPageDialogState = rememberDialogState()
     PromptDialog(
         keyboardType = KeyboardType.Number,
@@ -783,6 +888,7 @@ fun ThreadPage(
         onConfirm = {
             val targetPage = it.toIntOrNull() ?: return@PromptDialog
             if (targetPage !in 1..totalPage) return@PromptDialog
+            pendingFloor = 0
             viewModel.send(
                 ThreadUiIntent.Load(
                     threadId = threadId,
@@ -829,37 +935,44 @@ fun ThreadPage(
         }
     }
 
-    var savedHistory by remember { mutableStateOf(false) }
-    LaunchedEffect(threadId, threadTitle, author, lastVisibilityPostId) {
-        val saveHistory = {
-            thread {
+    LaunchedEffect(threadId) {
+        val progress = snapshotFlow {
+            val post = lastVisibilityPost
+            val title = thread?.get { title }.orEmpty()
+            if (post == null || title.isBlank()) null else History(
+                title = title,
+                data = threadId.toString(),
+                type = HistoryUtil.TYPE_THREAD,
+                extras = ThreadHistoryInfoBean(
+                    isSeeLz = isSeeLz,
+                    pid = post.id.toString(),
+                    forumName = forum?.get { name },
+                    floor = post.floor.toString()
+                ).toJson(),
+                avatar = StringUtil.getAvatarUrl(author?.get { portrait }),
+                username = author?.get { nameShow }
+            )
+        }.filterNotNull().distinctUntilChanged().flowOn(Dispatchers.IO)
+
+        val initial = progress.first()
+        withContext(Dispatchers.IO) {
+            runCatching { HistoryUtil.saveHistory(initial, async = false) }
+        }
+        var saved = initial
+        suspend fun saveProgress(history: History) {
+            if (history == saved) return
+            withContext(Dispatchers.IO) {
                 runCatching {
-                    if (threadTitle.isNotBlank()) {
-                        HistoryUtil.saveHistory(
-                            History(
-                                title = threadTitle,
-                                data = threadId.toString(),
-                                type = HistoryUtil.TYPE_THREAD,
-                                extras = ThreadHistoryInfoBean(
-                                    isSeeLz = isSeeLz,
-                                    pid = lastVisibilityPostId.toString(),
-                                    forumName = forum?.get { name },
-                                    floor = lastVisibilityPost?.get { floor }?.toString()
-                                ).toJson(),
-                                avatar = StringUtil.getAvatarUrl(author?.get { portrait }),
-                                username = author?.get { nameShow }
-                            ),
-                            async = true
-                        )
-                        savedHistory = true
-                        Log.i("ThreadPage", "saveHistory $lastVisibilityPostId")
-                    }
+                    HistoryUtil.saveHistory(history, async = false, incrementCount = false)
+                    saved = history
                 }
             }
         }
-
-        if (!savedHistory || lastVisibilityPostId != 0L) {
-            saveHistory()
+        var latest = initial
+        try {
+            progress.onEach { latest = it }.debounce(800).collect { saveProgress(it) }
+        } finally {
+            withContext(NonCancellable) { saveProgress(latest) }
         }
     }
 
@@ -882,14 +995,14 @@ fun ThreadPage(
         item: ImmutableHolder<Post>,
         contentRenders: ImmutableList<PbContentRender>,
         subPosts: ImmutableList<SubPostItemData>,
-        blocked: Boolean,
     ) {
         PostCard(
             postHolder = item,
             contentRenders = contentRenders,
             subPosts = subPosts,
             threadAuthorId = author?.get { id } ?: 0L,
-            blocked = blocked,
+            blocked = remember(blockRulesVersion, item) { item.get().shouldBlock() },
+            blockRulesVersion = blockRulesVersion,
             canDelete = { it.resolvedAuthorId == user.get { id } },
             immersiveMode = isImmersiveMode,
             isCollected = { it.id == thread?.get { collectMarkPid.toLongOrNull() } },
@@ -1012,14 +1125,13 @@ fun ThreadPage(
             items(
                 items = latestPosts,
                 key = { (item) -> "LatestPost_${item.get { id }}" }
-            ) { (item, blocked, renders, subPosts) ->
+            ) { (item, _, renders, subPosts) ->
                 Container {
                     Column {
                         PostCard(
                             item,
                             renders,
-                            subPosts,
-                            blocked
+                            subPosts
                         )
                         VerticalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -1084,7 +1196,21 @@ fun ThreadPage(
                 topBar = {
                     TopBar(
                         forum = forum,
-                        onBack = { navigator.navigateUp() },
+                        onBack = { handleBack() },
+                        onMore = {
+                            if (bottomSheetState.isVisible) closeBottomSheet() else openBottomSheet()
+                        },
+                        searchBar = {
+                            if (searchVisible) {
+                                ThreadSearchBar(
+                                    posts = postsByIndex,
+                                    onScroll = { index ->
+                                        coroutineScope.launch { lazyListState.animateScrollToItem(index) }
+                                    },
+                                    onClose = { searchVisible = false }
+                                )
+                            }
+                        },
                         onForumClick = {
                             val forumName = forum?.get { name }
                             if (forumName != null) navigator.navigate(
@@ -1138,8 +1264,8 @@ fun ThreadPage(
                                         viewModel.send(
                                             ThreadUiIntent.AddFavorite(
                                                 threadId,
-                                                readItem.get { id },
-                                                readItem.get { floor }
+                                                readItem.id,
+                                                readItem.floor
                                             )
                                         )
                                     }
@@ -1170,6 +1296,14 @@ fun ThreadPage(
                                     )
                                 )
                                 closeBottomSheet()
+                            },
+                            onSearchClick = {
+                                closeBottomSheet()
+                                searchVisible = true
+                            },
+                            onJumpFloorClick = {
+                                closeBottomSheet()
+                                jumpToFloorDialogState.show()
                             },
                             onJumpPageClick = {
                                 closeBottomSheet()
@@ -1208,6 +1342,7 @@ fun ThreadPage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 16.dp)
+                                .verticalScroll(rememberScrollState())
                                 .defaultMinSize(minHeight = 1.dp)
                         )
                     },
@@ -1272,11 +1407,14 @@ fun ThreadPage(
                                 contentPadding = PaddingValues(bottom = dockClearance)
                             ) {
                                 item(key = "FirstPost") {
-                                    if (firstPost != null) {
+                                    firstPost?.let { mainPost ->
                                         Container {
                                             Column {
                                                 PostCard(
-                                                    postHolder = firstPost!!,
+                                                    postHolder = mainPost,
+                                                    blocked = remember(blockRulesVersion, mainPost) {
+                                                        mainPost.get().shouldBlock()
+                                                    },
                                                     contentRenders = firstPostContentRenders,
                                                     canDelete = { it.resolvedAuthorId == user.get { id } },
                                                     immersiveMode = isImmersiveMode,
@@ -1503,14 +1641,13 @@ fun ThreadPage(
                                     items(
                                         items = data,
                                         key = { (item) -> "Post_${item.get { id }}" }
-                                    ) { (item, blocked, renders, subPosts) ->
+                                    ) { (item, _, renders, subPosts) ->
                                         Container {
                                             Column {
                                                 PostCard(
                                                     item,
                                                     renders,
-                                                    subPosts,
-                                                    blocked
+                                                    subPosts
                                                 )
                                                 VerticalDivider(
                                                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -1579,9 +1716,90 @@ fun ThreadPage(
 }
 
 @Composable
+private fun ThreadSearchBar(
+    posts: Map<Int, Post>,
+    onScroll: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val needle = query.trim()
+    val bodies = remember(posts) {
+        posts.mapValues { (_, post) -> post.content.joinToString("") { it.text } }
+    }
+    val matches = remember(posts, needle) {
+        if (needle.isEmpty()) emptyList() else posts.entries.filter { (index, post) ->
+            bodies.getValue(index).contains(needle, ignoreCase = true) ||
+                post.author?.nameShow?.contains(needle, ignoreCase = true) == true ||
+                post.author?.name?.contains(needle, ignoreCase = true) == true
+        }.map { it.key }
+    }
+    var selected by remember(needle) { mutableIntStateOf(0) }
+    val position = selected.coerceAtMost(matches.lastIndex)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(needle) { matches.firstOrNull()?.let(onScroll) }
+
+    fun move(delta: Int) {
+        if (matches.isEmpty()) return
+        selected = (selected.coerceAtMost(matches.lastIndex) + delta + matches.size) % matches.size
+        matches.getOrNull(selected)?.let(onScroll)
+    }
+
+    val colors = ExtendedTheme.colors
+    val arrowColor = if (matches.isEmpty()) colors.textDisabled else colors.primary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            placeholder = {
+                Text(
+                    stringResource(R.string.hint_search_in_thread),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.caption
+                )
+            },
+            shape = RoundedCornerShape(16.dp),
+            colors = TextFieldDefaults.outlinedTextFieldColors(
+                textColor = colors.text,
+                cursorColor = colors.primary,
+                placeholderColor = colors.textSecondary,
+                focusedBorderColor = colors.primary,
+                unfocusedBorderColor = colors.divider
+            ),
+            modifier = Modifier.weight(1f).focusRequester(focus)
+        )
+        Text(
+            text = "${position + 1} / ${matches.size}",
+            modifier = Modifier.padding(start = 8.dp),
+            color = colors.textSecondary,
+            style = MaterialTheme.typography.caption
+        )
+        IconButton(onClick = { move(-1) }, enabled = matches.isNotEmpty()) {
+            Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.search_previous_match), tint = arrowColor)
+        }
+        IconButton(onClick = { move(1) }, enabled = matches.isNotEmpty()) {
+            Icon(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.search_next_match), tint = arrowColor)
+        }
+        IconButton(onClick = onClose) {
+            Icon(Icons.Rounded.Close, stringResource(R.string.close_thread_search), tint = colors.text)
+        }
+    }
+}
+
+@Composable
 private fun TopBar(
     forum: ImmutableHolder<SimpleForum>?,
     onBack: () -> Unit,
+    onMore: () -> Unit,
+    searchBar: @Composable () -> Unit,
     onForumClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1622,6 +1840,12 @@ private fun TopBar(
         navigationIcon = {
             BackNavigationIcon(onBack)
         },
+        actions = {
+            IconButton(onClick = onMore) {
+                Icon(Icons.Rounded.MoreVert, stringResource(R.string.btn_more))
+            }
+        },
+        content = { searchBar() },
         modifier = modifier
     )
 }
@@ -1738,6 +1962,7 @@ fun PostCard(
     subPosts: ImmutableList<SubPostItemData> = persistentListOf(),
     threadAuthorId: Long = 0L,
     blocked: Boolean = false,
+    blockRulesVersion: Int = 0,
     canDelete: (Post) -> Boolean = { false },
     immersiveMode: Boolean = false,
     isCollected: (Post) -> Boolean = { false },
@@ -1759,7 +1984,7 @@ fun PostCard(
         postHolder.get { floor > 1 } && !immersiveMode
     }
     val paddingModifier = Modifier.padding(start = if (hasPadding) Sizes.Small + 8.dp else 0.dp)
-    val author = postHolder.get { author!! }
+    val author = remember(post) { post.author ?: User(id = post.resolvedAuthorId) }
     val showTitle = remember(postHolder) {
         post.title.isNotBlank() && post.floor <= 1 && post.is_ntitle != 1
     }
@@ -1788,8 +2013,10 @@ fun PostCard(
             menuState = menuState,
             indication = null,
             onClick = {
-                onReplyClick(post)
-            }.takeIf { !context.appPreferences.hideReply },
+                if (context.appPreferences.tapPostToReply && !context.appPreferences.hideReply) {
+                    onReplyClick(post)
+                }
+            },
             menuContent = {
                 if (!context.appPreferences.hideReply) {
                     DropdownMenuItem(
@@ -1938,7 +2165,9 @@ fun PostCard(
                         ) {
                             subPosts.fastForEach { item ->
                                 BlockableContent(
-                                    blocked = item.blocked,
+                                    blocked = remember(blockRulesVersion, item.subPost) {
+                                        item.subPost.get().shouldBlock()
+                                    },
                                     blockedTip = {
                                         Text(
                                             text = stringResource(id = R.string.tip_blocked_sub_post),
@@ -2119,6 +2348,8 @@ private fun ThreadMenu(
     onImmersiveModeClick: () -> Unit,
     onDescClick: () -> Unit,
     onJumpPageClick: () -> Unit,
+    onJumpFloorClick: () -> Unit,
+    onSearchClick: () -> Unit,
     onShareClick: () -> Unit,
     onCopyLinkClick: () -> Unit,
     onReportClick: () -> Unit,
@@ -2278,6 +2509,20 @@ private fun ThreadMenu(
                     jumpPageTrigger++
                     onJumpPageClick()
                 },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            ListMenuItem(
+                icon = Icons.Rounded.Numbers,
+                iconColor = ExtendedTheme.colors.text,
+                text = stringResource(R.string.title_jump_floor),
+                onClick = onJumpFloorClick,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            ListMenuItem(
+                icon = Icons.Rounded.Search,
+                iconColor = ExtendedTheme.colors.text,
+                text = stringResource(R.string.title_search_in_thread),
+                onClick = onSearchClick,
                 modifier = Modifier.fillMaxWidth(),
             )
             ListMenuItem(

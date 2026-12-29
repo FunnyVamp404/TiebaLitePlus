@@ -17,6 +17,8 @@ data class Block @JvmOverloads constructor(
 
         const val TYPE_KEYWORD = 0
         const val TYPE_USER = 1
+        const val TYPE_REGEX = 2
+        const val TYPE_IP = 3
 
         fun Block.getKeywords(): List<String> {
             return keywords?.fromJson() ?: emptyList()

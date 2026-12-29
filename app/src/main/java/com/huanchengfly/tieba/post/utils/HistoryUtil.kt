@@ -19,11 +19,11 @@ object HistoryUtil {
     }
 
     @JvmOverloads
-    fun saveHistory(history: History, async: Boolean = true) {
+    fun saveHistory(history: History, async: Boolean = true, incrementCount: Boolean = true) {
         if (async) {
-            saveOrUpdateAsync(history)
+            saveOrUpdateAsync(history, incrementCount)
         } else {
-            saveOrUpdate(history)
+            saveOrUpdate(history, incrementCount)
         }
     }
 
@@ -53,7 +53,7 @@ object HistoryUtil {
             .findFlow()
     }
 
-    private fun update(history: History): Boolean {
+    private fun update(history: History, incrementCount: Boolean): Boolean {
         val historyBean = LitePal.where("data = ?", history.data).findFirst(
             History::class.java
         )
@@ -64,7 +64,7 @@ object HistoryUtil {
                 extras = history.extras,
                 avatar = history.avatar,
                 username = history.username,
-                count = historyBean.count + 1
+                count = if (incrementCount) historyBean.count + 1 else historyBean.count
             ).update(historyBean.id)
             return true
         }
@@ -73,6 +73,7 @@ object HistoryUtil {
 
     private fun updateAsync(
         history: History,
+        incrementCount: Boolean,
         callback: ((Boolean) -> Unit)? = null,
     ) {
         LitePal.where("data = ?", history.data).findFirstAsync<History?>()
@@ -82,7 +83,7 @@ object HistoryUtil {
                 } else {
                     history.copy(
                         timestamp = System.currentTimeMillis(),
-                        count = it.count + 1
+                        count = if (incrementCount) it.count + 1 else it.count
                     ).updateAsync(it.id).listen {
                         callback?.invoke(true)
                     }
@@ -90,23 +91,19 @@ object HistoryUtil {
             }
     }
 
-    private fun saveOrUpdate(history: History, async: Boolean = false) {
-        if (update(history)) {
+    private fun saveOrUpdate(history: History, incrementCount: Boolean) {
+        if (update(history, incrementCount)) {
             return
         }
-        val saveHistory = history.copy(count = 1, timestamp = System.currentTimeMillis())
-        if (async) {
-            saveHistory.saveAsync().listen(null)
-        } else {
-            saveHistory.save()
-        }
+        history.copy(count = 1, timestamp = System.currentTimeMillis()).save()
     }
 
     private fun saveOrUpdateAsync(
         history: History,
+        incrementCount: Boolean,
         callback: ((Boolean) -> Unit)? = null
     ) {
-        updateAsync(history) { success ->
+        updateAsync(history, incrementCount) { success ->
             if (!success) {
                 history.copy(count = 1, timestamp = System.currentTimeMillis())
                     .saveAsync()
